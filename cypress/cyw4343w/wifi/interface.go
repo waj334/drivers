@@ -1,4 +1,9 @@
-package cyw4343w
+// Package wifi drives the WLAN core of the Cypress/Infineon CYW4343W combo
+// chip over SDIO: firmware bring-up, station and soft AP operation, scanning,
+// power save, and an Ethernet data path that implements net.NetDevice.
+//
+// The Bluetooth core is handled by the sibling bluetooth package.
+package wifi
 
 import (
 	"cache"
@@ -43,19 +48,51 @@ type Config[HostT sdio.Host, CacheT cache.CacheOps] struct {
 }
 
 type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
-	host         HostT
-	receiveQueue queue[BufferHandle]
-	events       Dispatcher[AsyncEvent]
+	host   HostT
+	events Dispatcher[AsyncEvent]
 
 	requestIdCounter                  uint32
-	bsscIndex                         uint32 // Leaving at 0 for now.
 	backplaneWindowCurrentBaseAddress uint32
 	chipId                            uint32
 	txSeq                             uint8
 	txMax                             uint8
+	flowControl                       uint8
 	busSleepEnabled                   bool
 	busIsUp                           bool
-	rxCallback                        func(frame net.RxFrame)
+	wlanUp                            bool
+	clmLoaded                         bool
+	apstaEnabled                      bool
+	fwCaps                            string
+
+	// Scratch buffer for frame headers; a field so it lives in DMA-capable
+	// memory rather than on the stack.
+	rxHeader [sdpcmHeaderLength]byte
+
+	// Per-interface (bsscfg) receive callbacks.
+	ifaces [maxInterface]struct {
+		rxCallback func(frame net.RxFrame)
+	}
+	ap AccessPoint[HostT, CacheT]
+
+	// Pending IOCTL response.
+	ioctlWaitId    uint32
+	ioctlResp      BufferHandle
+	ioctlRespReady bool
+
+	// Firmware event masks per bsscfg.
+	eventMask     [maxInterface][eventMaskLength]byte
+	eventMaskSent [maxInterface]bool
+
+	// Link and interface state, guarded by stateMutex.
+	joinStatus      [maxInterface]uint32
+	joinAttemptDone bool
+	staActive       bool
+	linkUp          bool
+	linkCallback    func(up bool)
+	apUp            bool
+	apWaiting       bool
+	apSignal        bool
+	clientCallback  func(mac [6]byte, joined bool)
 
 	txPool      *pool.FixedPool[CacheT]
 	rxPool      *pool.FixedPool[CacheT]
@@ -67,11 +104,17 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 
 	debug bool
 
-	mutex           sync.Mutex
-	iovarMutex      sync.Mutex
-	queueMutex      sync.Mutex
-	eventQueueMutex sync.Mutex
+	mutex          sync.Mutex // Serializes bus polling and bring-up.
+	iovarMutex     sync.Mutex // Serializes F2 transmissions (IOCTLs and data).
+	ioctlRespMutex sync.Mutex
+	eventMaskMutex sync.Mutex
+	stateMutex     sync.Mutex
+	scanMutex      sync.Mutex
+	mcastMutex     sync.Mutex
 }
+
+// eventMaskLength is WL_EVENTING_MASK_LEN (events 0-127).
+const eventMaskLength = 16
 
 func New[Host sdio.Host, CacheT cache.CacheOps]() *Cyw4343w[Host, CacheT] {
 	// Create an instance of the driver.
@@ -79,11 +122,7 @@ func New[Host sdio.Host, CacheT cache.CacheOps]() *Cyw4343w[Host, CacheT] {
 		requestIdCounter: 1,
 		txSeq:            1,
 	}
-
-	// Initialize the queues.
-	c.receiveQueue = queue[BufferHandle]{
-		mutex: &c.queueMutex,
-	}
+	c.ap.c = c
 
 	return c
 }
@@ -104,6 +143,11 @@ func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error 
 	if len(config.Clm) == 0 {
 		c.mutex.Unlock()
 		return errInvalidClmImage
+	}
+
+	if config.TxPool == nil || config.RxPool == nil || config.ControlPool == nil {
+		c.mutex.Unlock()
+		return ErrBadArgument
 	}
 
 	c.host = config.Host
@@ -335,6 +379,7 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 		return err
 	}
 
+	deadline = time.Now().Add(defaultTimeout)
 	for {
 		value3, err := c.readRegisterValue(backplaneFunction, sdioChipClockCsr, 1)
 		if err != nil {
@@ -371,14 +416,17 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 	// TODO: Set up host-wake signals.
 
 	// Enable F2 interrupt only.
-	err = c.writeRegisterValue(backplaneFunction, sdiodCccrInten, 1, 0x01|0x04)
+	err = c.writeRegisterValue(busFunction, sdiodCccrInten, 1, 0x01|0x04)
 	if err != nil {
 		return err
 	}
 
 	// Check if the chip supports CHIPID read from SDIO core and bootloader handshake.
 	value7, err := c.readRegisterValue(busFunction, sdiodCccrBrcmCardcap, 1)
-	if value7&0x40 != 0 {
+	if err != nil {
+		return err
+	}
+	if value7&sdiodCccrBrcmCardcapChipidPresent != 0 {
 		var addrLow, addrMid, addrHigh, devctl uint32
 		var err error
 
@@ -536,6 +584,7 @@ func (c *Cyw4343w[HostT, CacheT]) LoadClm() error {
 		offset += n
 	}
 
+	c.clmLoaded = true
 	return nil
 }
 
@@ -970,6 +1019,9 @@ func (c *Cyw4343w[HostT, CacheT]) enableSaveRestore() error {
 	if data&sbsdioSlpcsrKeepWlKso == 0 {
 		data |= sbsdioSlpcsrKeepWlKso
 		err = c.writeRegisterValue(backplaneFunction, sdioSleepCsr, 1, data)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Put SPI interface block to sleep.

@@ -1,4 +1,4 @@
-package cyw4343w
+package wifi
 
 import (
 	"golang.org/x/exp/constraints"
@@ -28,3 +28,4 @@ func ntoh32(v uint32) uint32 {
 
 //sigo:extern memcmp memcmp
 func memcmp(dst, src unsafe.Pointer, num uintptr) int
+

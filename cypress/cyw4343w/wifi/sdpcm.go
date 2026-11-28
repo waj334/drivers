@@ -1,4 +1,4 @@
-package cyw4343w
+package wifi
 
 import (
 	"fmt"
@@ -7,7 +7,6 @@ import (
 	"unsafe"
 
 	"pkg.si-go.dev/chip/core/hal"
-	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
 const (
@@ -33,11 +32,19 @@ type sdpcmSwHeaderType struct {
 	_                   [2]uint8
 }
 
+// updateCredit consumes the SDPCM software header of a received frame. data
+// must hold at least the 12-byte SDPCM header (frame tag included).
 func (c *Cyw4343w[HostT, CacheT]) updateCredit(data []byte) {
-	var txSeqMax uint8
-	header := (*sdpcmSwHeaderType)(unsafe.Pointer(&data[4]))
-	if (header.channelAndFlags & 0x0F) < 3 {
-		txSeqMax = header.busDataCredit
+	if len(data) < int(sdpcmHeaderLength) {
+		return
+	}
+
+	channelAndFlags := data[5]
+	flowControl := data[8]
+	credit := data[9]
+
+	if channelAndFlags&0x0F < 3 {
+		txSeqMax := credit
 		oldMax := c.txMax
 		if txSeqMax-c.txSeq > 0x40 {
 			txSeqMax = c.txSeq + 2
@@ -47,14 +54,20 @@ func (c *Cyw4343w[HostT, CacheT]) updateCredit(data []byte) {
 			fmt.Fprintf(os.Stdout, "[CREDIT] update: seq=%d oldMax=%d newMax=%d\n", c.txSeq, oldMax, txSeqMax)
 		}
 	}
+
+	c.flowControl = flowControl
 }
 
-// hasCredit returns true if the driver has TX credit available to send a packet.
+// hasCredit reports whether the firmware has granted at least one more TX
+// sequence number. A window with the top bit set means the sequence number has
+// run past the credit limit.
 func (c *Cyw4343w[HostT, CacheT]) hasCredit() bool {
-	return c.txSeq != c.txMax
+	window := c.txMax - c.txSeq
+	return window != 0 && window&0x80 == 0
 }
 
-// waitForCredits waits until a TX credit is available. The background polling goroutine updates credits.
+// waitForCredits waits until a TX credit is available, servicing the bus while
+// waiting so credit updates are received.
 func (c *Cyw4343w[HostT, CacheT]) waitForCredits() error {
 	if c.hasCredit() {
 		return nil
@@ -65,34 +78,47 @@ func (c *Cyw4343w[HostT, CacheT]) waitForCredits() error {
 	}
 
 	deadline := time.Now().Add(defaultTimeout)
-	for {
-		if c.hasCredit() {
-			if c.debug {
-				fmt.Fprintf(os.Stdout, "[CREDIT] acquired: seq=%d max=%d\n", c.txSeq, c.txMax)
-			}
-			return nil
-		}
-
+	for !c.hasCredit() {
 		if time.Now().After(deadline) {
 			if c.debug {
 				fmt.Fprintf(os.Stdout, "[CREDIT] TIMEOUT: seq=%d max=%d\n", c.txSeq, c.txMax)
 			}
-			return sdio.ErrTimeout
+			return ErrTimeout
 		}
-
-		time.Sleep(time.Millisecond)
+		c.service()
 	}
+	return nil
+}
+
+// waitForFlowControl waits until the firmware lifts data flow control.
+func (c *Cyw4343w[HostT, CacheT]) waitForFlowControl() error {
+	if c.flowControl == 0 {
+		return nil
+	}
+
+	deadline := time.Now().Add(defaultTimeout)
+	for c.flowControl != 0 {
+		if time.Now().After(deadline) {
+			return ErrFlowControlled
+		}
+		c.service()
+	}
+	return nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
+	if len(handle.Data) < int(sdpcmHeaderLength) {
+		handle.Close()
+		return hal.ErrInvalidBuffer
+	}
+
 	header := *((*sdpcmHeaderType)(unsafe.Pointer(&handle.Data[0])))
 
 	// Extract the total SDPCM packet size from the first two frametag bytes.
 	size := header.frameTag[0]
 
 	// Check that the second two frametag bytes are the binary inverse of the size.
-	sizeInv := ^size
-	if header.frameTag[1] != sizeInv {
+	if header.frameTag[1] != ^size {
 		handle.Close()
 		return hal.ErrInvalidBuffer
 	}
@@ -103,14 +129,15 @@ func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
 		return hal.ErrInvalidBuffer
 	}
 
+	// Every frame carries credit and flow control state, including the
+	// header-only ones.
+	c.updateCredit(handle.Data)
+
 	if size == uint16(sdpcmHeaderLength) {
 		// This is a flow control packet with no data.
 		handle.Close()
 		return nil
 	}
-
-	// Update credits.
-	c.updateCredit(handle.Data)
 
 	// Use the header_length field as the data offset — the firmware may include
 	// extension headers or padding beyond the fixed 12-byte SDPCM header.
@@ -119,14 +146,13 @@ func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
 		dataOffset = uint16(sdpcmHeaderLength)
 	}
 	if dataOffset >= size {
-		// The header_length exceeds the packet — nothing to process.
 		handle.Close()
 		return nil
 	}
 
 	ch := header.channelAndFlags & 0x0F
 	packet := BufferHandle{
-		Data:    handle.Data[dataOffset:],
+		Data:    handle.Data[dataOffset:size],
 		release: handle.release,
 	}
 
@@ -134,9 +160,6 @@ func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
 	case controlHeader:
 		return c.processIoctl(packet)
 	case dataHeader:
-		if c.debug {
-			fmt.Fprintf(os.Stdout, "[POLL] rx data frame, len=%d\n", size)
-		}
 		return c.processData(packet)
 	case asynceventHeader:
 		if c.debug {

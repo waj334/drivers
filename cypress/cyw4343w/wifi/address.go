@@ -1,4 +1,4 @@
-package cyw4343w
+package wifi
 
 func atcmRamBaseAddress(chipId uint32) uint32 {
 	switch chipId {

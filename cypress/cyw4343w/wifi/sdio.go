@@ -1,4 +1,4 @@
-package cyw4343w
+package wifi
 
 import (
 	"sync"

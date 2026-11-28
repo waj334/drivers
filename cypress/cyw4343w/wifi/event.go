@@ -1,4 +1,4 @@
-package cyw4343w
+package wifi
 
 import "sync"
 
@@ -12,15 +12,21 @@ type Event interface {
 	TypeId() uint32
 }
 
+// AsyncEvent is an asynchronous event delivered by the WLAN firmware.
 type AsyncEvent struct {
-	Type   uint32
-	Status uint32
-	Reason uint32
-	Auth   uint32
+	Type   uint32 // WLC_E_* event number.
+	Status uint32 // WLC_E_STATUS_* (shifted for PSK_SUP/DEAUTH/DISASSOC).
+	Reason uint32 // Event specific reason code (shifted like Status).
+	Auth   uint32 // Authentication type.
+	Flags  uint16 // WLC_EVENT_MSG_* flags (EventFlagLinkUp, ...).
+	Addr   [6]byte
+	IfIdx  uint8 // Firmware interface index.
+	BssIdx uint8 // bsscfg index the event refers to.
 
 	Data          []byte
 	EventOffset   int
 	PayloadOffset int
+	PayloadLength int
 	Handle        BufferHandle
 }
 
@@ -32,8 +38,14 @@ func (event AsyncEvent) TypeId() uint32 {
 	return event.Type
 }
 
+// Payload returns the event specific data following the event header.
 func (event AsyncEvent) Payload() []byte {
-	return event.Data[event.PayloadOffset:]
+	return event.Data[event.PayloadOffset : event.PayloadOffset+event.PayloadLength]
+}
+
+// LinkUp reports whether the link flag is set (meaningful for EventLink).
+func (event AsyncEvent) LinkUp() bool {
+	return event.Flags&EventFlagLinkUp != 0
 }
 
 type Waiter[EventT Event] struct {
@@ -71,6 +83,8 @@ func (w *Waiter[EventT]) Push(event EventT) bool {
 	return true
 }
 
+// Pop removes the oldest queued event. It is not synchronized with Dispatch;
+// use Dispatcher.Pop when events may arrive concurrently.
 func (w *Waiter[EventT]) Pop() (EventT, bool) {
 	var zero EventT
 	if w.size == 0 {
@@ -148,6 +162,16 @@ func (d *Dispatcher[EventT]) Unwatch(w *Waiter[EventT]) {
 	d.mu.Unlock()
 }
 
+// Pop removes the oldest event queued to w, synchronized with Dispatch.
+func (d *Dispatcher[EventT]) Pop(w *Waiter[EventT]) (EventT, bool) {
+	d.mu.Lock()
+	event, ok := w.Pop()
+	d.mu.Unlock()
+	return event, ok
+}
+
+// Dispatch hands event to the first waiter watching its type. It returns false
+// when nobody took ownership, in which case the caller must close the event.
 func (d *Dispatcher[EventT]) Dispatch(event EventT) bool {
 	d.mu.Lock()
 
@@ -162,8 +186,8 @@ func (d *Dispatcher[EventT]) Dispatch(event EventT) bool {
 		}
 
 		if !w.Push(event) {
-			d.mu.Unlock()
-			return false
+			// This waiter is full; try the next one.
+			continue
 		}
 
 		d.mu.Unlock()
