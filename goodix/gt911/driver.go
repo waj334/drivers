@@ -103,6 +103,17 @@ type Info struct {
 	VendorID    uint8
 }
 
+// ProductName returns the product ID as a string. The register holds up to
+// four ASCII characters padded with NUL bytes (e.g. "911\x00"); the padding is
+// trimmed.
+func (i Info) ProductName() string {
+	n := 0
+	for n < len(i.ProductID) && i.ProductID[n] != 0 {
+		n++
+	}
+	return string(i.ProductID[:n])
+}
+
 type InterruptTrigger uint8
 
 const (
