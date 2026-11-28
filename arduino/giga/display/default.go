@@ -24,23 +24,15 @@ import (
 //
 //	HSA	= 24 * 62500 / 38000 = 39
 //	HBP	= 30 * 62500 / 38000 = 49
-//	line = 724 * 62500 / 38000 = 1190
-// hFrontPorch is shortened from Arduino's 320 to raise the refresh rate at
-// the same 38 MHz pixel clock:
+//	line = 854 * 62500 / 38000 = 1404
 //
-//	total line  = 24 + 30 + 480 + 190 = 724 px
+//	total line  = 24 + 30 + 480 + 320 = 854 px
 //	total frame = 4 + 50 + 800 + 20   = 874 lines
-//	refresh     = 38 MHz / (724 * 874) ≈ 60.0 Hz   (was 854 wide ≈ 50.9 Hz)
-//
-// The DSI burst-mode link has ample headroom for the shorter line (a 480px
-// RGB888 line is 1440 bytes against ~2×724×62.5/38 ≈ 2380 bytes of per-line
-// capacity), and the scaled HFP still leaves well over the ~70 lane-byte
-// cycles needed for LP entry/exit. The panel itself is being driven off its
-// characterized mode, so verify on hardware before shrinking further.
+//	refresh     = 38 MHz / (854 * 874) ≈ 50.9 Hz
 const (
 	hSyncLen    = 24
 	hBackPorch  = 30
-	hFrontPorch = 190
+	hFrontPorch = 320
 
 	vSyncLen    = 4
 	vBackPorch  = 50
@@ -140,7 +132,7 @@ func DSIConfigForSurface(surface display.Surface, laneByteClockHz, pixelClockHz 
 		VerticalActive:     uint16(activeH),
 
 		LPCommandEnable:         true,
-		LPLargestPacketSize:     24,
+		LPLargestPacketSize:     16,
 		LPVACTLargestPacketSize: 0,
 
 		LPHFPEnable:  true,
@@ -159,7 +151,7 @@ func DSIConfigForSurface(surface display.Surface, laneByteClockHz, pixelClockHz 
 			DataHS2LP: 35,
 			DataLP2HS: 35,
 
-			MaxReadTime:  10,
+			MaxReadTime:  0,
 			StopWaitTime: 10,
 		},
 
@@ -218,9 +210,11 @@ func PipelineConfigForSurface(
 			HSPolHigh: true,
 			VSPolHigh: true,
 
-			// LTDC side, not DSI side.
-			DEPolHigh:          true,
-			PixelClockInverted: true,
+			// LTDC_GCR.DEPOL controls Not-DE polarity: active-low (false) outputs
+			// active-high DE to DSI (required by STM32 AN4860, matching Arduino's
+			// LTDC_DEPOLARITY_AL and LTDC_PCPOLARITY_IPC).
+			DEPolHigh:          false,
+			PixelClockInverted: false,
 
 			Layers: [2]ltdc.LayerConfig{
 				{
