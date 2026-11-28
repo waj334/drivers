@@ -24,11 +24,23 @@ import (
 //
 //	HSA	= 24 * 62500 / 38000 = 39
 //	HBP	= 30 * 62500 / 38000 = 49
-//	line = 854 * 62500 / 38000 = 1404
+//	line = 724 * 62500 / 38000 = 1190
+// hFrontPorch is shortened from Arduino's 320 to raise the refresh rate at
+// the same 38 MHz pixel clock:
+//
+//	total line  = 24 + 30 + 480 + 190 = 724 px
+//	total frame = 4 + 50 + 800 + 20   = 874 lines
+//	refresh     = 38 MHz / (724 * 874) ≈ 60.0 Hz   (was 854 wide ≈ 50.9 Hz)
+//
+// The DSI burst-mode link has ample headroom for the shorter line (a 480px
+// RGB888 line is 1440 bytes against ~2×724×62.5/38 ≈ 2380 bytes of per-line
+// capacity), and the scaled HFP still leaves well over the ~70 lane-byte
+// cycles needed for LP entry/exit. The panel itself is being driven off its
+// characterized mode, so verify on hardware before shrinking further.
 const (
 	hSyncLen    = 24
 	hBackPorch  = 30
-	hFrontPorch = 320
+	hFrontPorch = 190
 
 	vSyncLen    = 4
 	vBackPorch  = 50
