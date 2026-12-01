@@ -1,8 +1,6 @@
 package wifi
 
 import (
-	"fmt"
-	"os"
 	"time"
 	"unsafe"
 
@@ -51,7 +49,7 @@ func (c *Cyw4343w[HostT, CacheT]) updateCredit(data []byte) {
 		}
 		c.txMax = txSeqMax
 		if txSeqMax != oldMax && c.debug {
-			fmt.Fprintf(os.Stdout, "[CREDIT] update: seq=%d oldMax=%d newMax=%d\n", c.txSeq, oldMax, txSeqMax)
+			debugLogCreditUpdate(c.txSeq, oldMax, txSeqMax)
 		}
 	}
 
@@ -74,14 +72,14 @@ func (c *Cyw4343w[HostT, CacheT]) waitForCredits() error {
 	}
 
 	if c.debug {
-		fmt.Fprintf(os.Stdout, "[CREDIT] waiting: seq=%d max=%d\n", c.txSeq, c.txMax)
+		debugLogCreditState("[CREDIT] waiting: seq=", c.txSeq, c.txMax)
 	}
 
 	deadline := time.Now().Add(defaultTimeout)
 	for !c.hasCredit() {
 		if time.Now().After(deadline) {
 			if c.debug {
-				fmt.Fprintf(os.Stdout, "[CREDIT] TIMEOUT: seq=%d max=%d\n", c.txSeq, c.txMax)
+				debugLogCreditState("[CREDIT] TIMEOUT: seq=", c.txSeq, c.txMax)
 			}
 			return ErrTimeout
 		}
@@ -151,10 +149,7 @@ func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
 	}
 
 	ch := header.channelAndFlags & 0x0F
-	packet := BufferHandle{
-		Data:    handle.Data[dataOffset:size],
-		release: handle.release,
-	}
+	packet := handle.subslice(int(dataOffset), int(size))
 
 	switch ch {
 	case controlHeader:
@@ -163,12 +158,12 @@ func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
 		return c.processData(packet)
 	case asynceventHeader:
 		if c.debug {
-			fmt.Fprintf(os.Stdout, "[POLL] rx async event, len=%d\n", size)
+			debugLogU32("[POLL] rx async event, len=", uint32(size), "\n")
 		}
 		return c.processAsync(packet)
 	default:
 		if c.debug {
-			fmt.Fprintf(os.Stdout, "[POLL] rx unknown channel=%d, len=%d\n", ch, size)
+			debugLogUnknownChan(ch, size)
 		}
 		packet.Close()
 		return nil

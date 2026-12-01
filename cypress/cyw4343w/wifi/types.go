@@ -1,5 +1,7 @@
 package wifi
 
+import "unsafe"
+
 const msgIfaceNameMax = 16
 
 type macType [6]byte
@@ -21,11 +23,19 @@ const (
 // no-op on it.
 type BufferHandle struct {
 	Data    []byte
-	release func()
+	release func(owner, slot unsafe.Pointer, gen uint32)
+	owner   unsafe.Pointer
+	slot    unsafe.Pointer
+	gen     uint32
 }
 
 func (b BufferHandle) Close() {
 	if b.release != nil {
-		b.release()
+		b.release(b.owner, b.slot, b.gen)
 	}
+}
+
+func (b BufferHandle) subslice(start, end int) BufferHandle {
+	b.Data = b.Data[start:end]
+	return b
 }

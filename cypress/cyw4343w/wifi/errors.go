@@ -1,7 +1,5 @@
 package wifi
 
-import "fmt"
-
 const (
 	errInvalidCommand         _error = "invalid command"
 	errInvalidFirmwareImage   _error = "invalid firmware image"
@@ -82,10 +80,28 @@ type IoctlError struct {
 }
 
 func (e *IoctlError) Error() string {
+	var buf [128]byte
+	n := 0
 	if e.Name != "" {
-		return fmt.Sprintf("wifi: iovar %q failed: status %d", e.Name, e.Status)
+		n = dbgPutStr(buf[:], n, "wifi: iovar \"")
+		n = dbgPutStr(buf[:], n, e.Name)
+		n = dbgPutStr(buf[:], n, "\" failed: status ")
+	} else {
+		n = dbgPutStr(buf[:], n, "wifi: ioctl ")
+		n = dbgPutUint(buf[:], n, e.Command)
+		n = dbgPutStr(buf[:], n, " failed: status ")
 	}
-	return fmt.Sprintf("wifi: ioctl %d failed: status %d", e.Command, e.Status)
+	st := e.Status
+	if st < 0 {
+		if n < len(buf) {
+			buf[n] = '-'
+			n++
+		}
+		n = dbgPutUint(buf[:], n, uint32(-st))
+	} else {
+		n = dbgPutUint(buf[:], n, uint32(st))
+	}
+	return string(buf[:n])
 }
 
 // ioctlStatus returns the firmware status carried by err, or 0 when err is not

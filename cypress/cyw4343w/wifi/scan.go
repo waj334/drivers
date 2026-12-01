@@ -107,8 +107,12 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 	if !c.scanMutex.TryLock() {
 		return ErrScanInProgress
 	}
-	defer c.scanMutex.Unlock()
+	err := c.scanLocked(ctx, opts, fn)
+	c.scanMutex.Unlock()
+	return err
+}
 
+func (c *Cyw4343w[HostT, CacheT]) scanLocked(ctx context.Context, opts *ScanOptions, fn func(ScanResult)) error {
 	var o ScanOptions
 	if opts != nil {
 		o = *opts
@@ -119,33 +123,39 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 	if len(o.SSID) > 32 {
 		return ErrInvalidSSID
 	}
+	if len(o.Channels) > 64 {
+		return ErrBadArgument
+	}
 
 	paramsLen := escanParamsFixed + 2*len(o.Channels)
 	if len(IovarStrEscan)+1+paramsLen > c.maxControlPayload() {
 		return ErrBadArgument
 	}
 
-	waiter, err := c.watch(staInterface, wlcEEscanResult)
+	waiter, err := c.watchOne(staInterface, wlcEEscanResult)
 	if err != nil {
 		return err
 	}
-	defer c.Unwatch(waiter)
 
-	// Build wl_escan_params_t.
-	var params [escanParamsFixed + 2*64]byte
-	if len(o.Channels) > 64 {
-		return ErrBadArgument
+	// Build wl_escan_params_t directly inside the controlPool slot.
+	p, req, err := c.beginIovar(staInterface, IovarStrEscan, true, paramsLen, 0)
+	if err != nil {
+		c.Unwatch(waiter)
+		return err
 	}
-	p := params[:paramsLen]
 	binary.LittleEndian.PutUint32(p[0:], escanReqVersion)
 	binary.LittleEndian.PutUint16(p[4:], scanActionStart)
 	binary.LittleEndian.PutUint16(p[6:], 0) // sync id
 	binary.LittleEndian.PutUint32(p[8:], uint32(len(o.SSID)))
 	copy(p[12:44], o.SSID)
 	if o.BSSID == ([6]byte{}) {
-		copy(p[44:50], []byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
+		for i := 44; i < 50; i++ {
+			p[i] = 0xFF
+		}
 	} else {
-		copy(p[44:50], o.BSSID[:])
+		for i := 0; i < 6; i++ {
+			p[44+i] = o.BSSID[i]
+		}
 	}
 	p[50] = byte(o.BSSType)
 	p[51] = byte(o.Type)
@@ -162,7 +172,8 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 		binary.LittleEndian.PutUint16(p[escanParamsFixed+2*i:], chanspec20(ch))
 	}
 
-	if err = c.setIovarBuffer(staInterface, IovarStrEscan, p); err != nil {
+	if err = c.execControlClose(req); err != nil {
+		c.Unwatch(waiter)
 		return err
 	}
 
@@ -174,6 +185,7 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 	for {
 		if err = ctx.Err(); err != nil {
 			_ = c.StopScan()
+			c.Unwatch(waiter)
 			return err
 		}
 
@@ -181,9 +193,11 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 		if !ok {
 			if err = ctx.Err(); err != nil {
 				_ = c.StopScan()
+				c.Unwatch(waiter)
 				return err
 			}
 			_ = c.StopScan()
+			c.Unwatch(waiter)
 			return ErrTimeout
 		}
 
@@ -196,9 +210,11 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 			}
 		case wlcEStatusSuccess:
 			ev.Close()
+			c.Unwatch(waiter)
 			return nil
 		case wlcEStatusNewscan, wlcEStatusNewassoc, wlcEStatusAbort:
 			ev.Close()
+			c.Unwatch(waiter)
 			return ErrScanAborted
 		default:
 			ev.Close()
@@ -260,10 +276,13 @@ func (c *Cyw4343w[HostT, CacheT]) ScanWifiNetworks() ([]string, error) {
 
 // StopScan aborts a scan in progress.
 func (c *Cyw4343w[HostT, CacheT]) StopScan() error {
-	var p [escanParamsFixed]byte
+	p, req, err := c.beginIovar(staInterface, IovarStrEscan, true, escanParamsFixed, 0)
+	if err != nil {
+		return err
+	}
 	binary.LittleEndian.PutUint32(p[0:], escanReqVersion)
 	binary.LittleEndian.PutUint16(p[4:], scanActionAbort)
-	return c.setIovarBuffer(staInterface, IovarStrEscan, p[:])
+	return c.execControlClose(req)
 }
 
 // parseEscanResult decodes a wl_escan_result_t carrying a single wl_bss_info_t.
@@ -324,8 +343,12 @@ func parseBssInfo(bss []byte, fromBssInfo bool) (ScanResult, bool) {
 		r.Flags |= ScanResultFlagBeacon
 	}
 
-	r.SSID = string(bss[19 : 19+int(ssidLen)])
-	copy(r.BSSID[:], bss[8:14])
+	if ssidLen > 0 {
+		r.SSID = string(bss[19 : 19+int(ssidLen)])
+	}
+	for i := 0; i < 6; i++ {
+		r.BSSID[i] = bss[8+i]
+	}
 	r.RSSI = int16(binary.LittleEndian.Uint16(bss[78:]))
 
 	// Maximum legacy rate from the rate set (500 kbit/s units).

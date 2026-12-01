@@ -110,7 +110,8 @@ const (
 
 type packet struct {
 	typ  PacketType
-	data []byte
+	len  uint16
+	data [3 + 255]byte
 }
 
 // Device is the CYW4343W Bluetooth controller.
@@ -124,15 +125,26 @@ type Device struct {
 	head    int
 	count   int
 
-	cmdBuf [3 + 1 + 255]byte
+	cmdBuf     [3 + 1 + 255]byte
+	evtBuf     [3 + 255]byte
+	txBuf      [1 + maxPacketSize]byte
+	discardBuf [64]byte
+	scratch    [16]byte
 }
 
 // New creates a Device for cfg.
 func New(cfg Config) *Device {
+	var d Device
+	d.Init(cfg)
+	return &d
+}
+
+// Init initializes d in place for cfg without allocating on the heap.
+func (d *Device) Init(cfg Config) {
 	if cfg.CommandTimeout == 0 {
 		cfg.CommandTimeout = defaultCommandTimeout
 	}
-	return &Device{cfg: cfg}
+	*d = Device{cfg: cfg}
 }
 
 // Initialize powers the controller, downloads the patch image, and configures
@@ -234,9 +246,11 @@ func (d *Device) SetBaudRate(baud uint32) error {
 	if d.cfg.SetHostBaudRate == nil {
 		return ErrNoBaudControl
 	}
-	var p [6]byte
+	p := d.scratch[:6]
+	p[0] = 0
+	p[1] = 0
 	binary.LittleEndian.PutUint32(p[2:], baud)
-	if _, err := d.Command(OpVendorUpdateBaudRate, p[:], nil); err != nil {
+	if _, err := d.Command(OpVendorUpdateBaudRate, p, nil); err != nil {
 		return err
 	}
 	if err := d.cfg.SetHostBaudRate(baud); err != nil {
@@ -250,26 +264,26 @@ func (d *Device) SetBaudRate(baud uint32) error {
 
 // SetAddress sets the public device address (most significant byte first).
 func (d *Device) SetAddress(addr [6]byte) error {
-	var p [6]byte
-	for i := range p {
+	p := d.scratch[:6]
+	for i := 0; i < 6; i++ {
 		p[i] = addr[5-i]
 	}
-	_, err := d.Command(OpVendorWriteBDAddr, p[:], nil)
+	_, err := d.Command(OpVendorWriteBDAddr, p, nil)
 	return err
 }
 
 // Address returns the public device address (most significant byte first).
 func (d *Device) Address() ([6]byte, error) {
 	var addr [6]byte
-	var resp [7]byte
-	n, err := d.Command(OpReadBDAddr, nil, resp[:])
+	resp := d.scratch[:7]
+	n, err := d.Command(OpReadBDAddr, nil, resp)
 	if err != nil {
 		return addr, err
 	}
 	if n < 7 {
 		return addr, ErrBadPacket
 	}
-	for i := range addr {
+	for i := 0; i < 6; i++ {
 		addr[i] = resp[6-i]
 	}
 	return addr, nil
@@ -287,8 +301,8 @@ type LocalVersion struct {
 // LocalVersion reads the controller version information.
 func (d *Device) LocalVersion() (LocalVersion, error) {
 	var v LocalVersion
-	var resp [9]byte
-	n, err := d.Command(OpReadLocalVersion, nil, resp[:])
+	resp := d.scratch[:9]
+	n, err := d.Command(OpReadLocalVersion, nil, resp)
 	if err != nil {
 		return v, err
 	}
@@ -322,9 +336,9 @@ func (d *Device) Command(opcode uint16, params []byte, resp []byte) (int, error)
 	}
 
 	deadline := time.Now().Add(d.cfg.CommandTimeout)
-	var buf [3 + 255]byte
+	buf := d.evtBuf[:]
 	for {
-		typ, n, err := d.readPacket(buf[:], deadline)
+		typ, n, err := d.readPacket(buf, deadline)
 		if err != nil {
 			return 0, err
 		}
@@ -357,7 +371,10 @@ func (d *Device) Command(opcode uint16, params []byte, resp []byte) (int, error)
 // WritePacket sends an H4 packet (command, ACL, SCO or ISO) to the controller.
 // data excludes the packet indicator.
 func (d *Device) WritePacket(typ PacketType, data []byte) error {
-	b := make([]byte, 1+len(data))
+	if len(data) > maxPacketSize {
+		return ErrBufferTooSmall
+	}
+	b := d.txBuf[:1+len(data)]
 	b[0] = byte(typ)
 	copy(b[1:], data)
 	return d.write(b)
@@ -368,14 +385,19 @@ func (d *Device) WritePacket(typ PacketType, data []byte) error {
 // within timeout; a zero timeout polls without waiting for a new packet.
 func (d *Device) ReadPacket(buf []byte, timeout time.Duration) (PacketType, int, error) {
 	if d.count > 0 {
-		p := d.pending[d.head]
-		d.pending[d.head] = packet{}
+		slot := &d.pending[d.head]
+		typ := slot.typ
+		pktLen := int(slot.len)
+		if len(buf) < pktLen {
+			d.head = (d.head + 1) % pendingPackets
+			d.count--
+			return typ, 0, ErrBufferTooSmall
+		}
+		n := copy(buf, slot.data[:pktLen])
+		slot.len = 0
 		d.head = (d.head + 1) % pendingPackets
 		d.count--
-		if len(buf) < len(p.data) {
-			return p.typ, 0, ErrBufferTooSmall
-		}
-		return p.typ, copy(buf, p.data), nil
+		return typ, n, nil
 	}
 	return d.readPacket(buf, time.Now().Add(timeout))
 }
@@ -387,7 +409,10 @@ func (d *Device) queue(typ PacketType, data []byte) {
 		d.count--
 	}
 	i := (d.head + d.count) % pendingPackets
-	d.pending[i] = packet{typ: typ, data: append([]byte(nil), data...)}
+	slot := &d.pending[i]
+	slot.typ = typ
+	n := copy(slot.data[:], data)
+	slot.len = uint16(n)
 	d.count++
 }
 
@@ -494,10 +519,9 @@ func (d *Device) readPacket(buf []byte, deadline time.Time) (PacketType, int, er
 	if total > len(buf) || total > maxPacketSize {
 		// Discard the packet so the stream stays in sync.
 		d.consume(1)
-		var scratch [64]byte
 		for remaining := total; remaining > 0; {
-			n := min(remaining, len(scratch))
-			if err := d.take(scratch[:n], deadline); err != nil {
+			n := min(remaining, len(d.discardBuf))
+			if err := d.take(d.discardBuf[:n], deadline); err != nil {
 				return 0, 0, err
 			}
 			remaining -= n
@@ -516,8 +540,7 @@ func (d *Device) readPacket(buf []byte, deadline time.Time) (PacketType, int, er
 func (d *Device) drain() {
 	d.rxLen = 0
 	for i := 0; i < 64; i++ {
-		var scratch [64]byte
-		n, err := d.cfg.Transport.Read(scratch[:])
+		n, err := d.cfg.Transport.Read(d.discardBuf[:])
 		if n == 0 || err != nil {
 			return
 		}

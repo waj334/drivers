@@ -12,6 +12,8 @@ const (
 	ioctlHeaderLength        = unsafe.Sizeof(ioctlHeaderType{})
 
 	ioctlTimeout = 2 * defaultTimeout
+
+	bsscfgPrefix = "bsscfg:"
 )
 
 // ioctlHeaderType mirrors cdc_header_t.
@@ -35,10 +37,18 @@ type ioctlCommandType struct {
 	data    []byte // Full packet: ioctlCommandHeaderType followed by the payload.
 }
 
-// controlBuffer allocates a zeroed, DMA-safe buffer from the control pool that
-// can hold an IOCTL header followed by payloadLen bytes. The returned slice is
-// rounded up to a multiple of 4 bytes.
-func (c *Cyw4343w[HostT, CacheT]) controlBuffer(payloadLen int) ([]byte, func(), error) {
+// controlRequest holds an in-flight control pool buffer while the caller fills
+// its payload prior to execution.
+type controlRequest struct {
+	slot []byte
+	cmd  ioctlCommandType
+}
+
+// allocControlBuffer allocates a zeroed, DMA-safe buffer from the control pool
+// that can hold an IOCTL header followed by payloadLen bytes. The returned buf
+// slice is rounded up to a multiple of 4 bytes; slot is the full pool slot to
+// return via c.controlPool.Put(slot).
+func (c *Cyw4343w[HostT, CacheT]) allocControlBuffer(payloadLen int) ([]byte, []byte, error) {
 	totalLen := uintptr(roundUp(int(ioctlCommandHeaderLength)+payloadLen, 4))
 	if totalLen > c.controlPool.SlotSize() {
 		return nil, nil, ErrBadArgument
@@ -55,14 +65,112 @@ func (c *Cyw4343w[HostT, CacheT]) controlBuffer(payloadLen int) ([]byte, func(),
 		buf[i] = 0
 	}
 
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			c.controlPool.Put(slot)
-		}
+	return buf, slot, nil
+}
+
+// beginIoctl prepares an IOCTL in a zeroed controlPool slot and returns the
+// payload subslice for the caller to populate in place without allocating an
+// intermediate buffer.
+func (c *Cyw4343w[HostT, CacheT]) beginIoctl(iface uint32, cmd uint32, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
+	n := max(payloadLen, bufLen)
+	buf, slot, err := c.allocControlBuffer(n)
+	if err != nil {
+		return nil, controlRequest{}, err
 	}
-	return buf, release, nil
+
+	cmdType := cdcGet
+	if set {
+		cmdType = cdcSet
+	}
+
+	start := int(ioctlCommandHeaderLength)
+	return buf[start : start+payloadLen], controlRequest{
+		slot: slot,
+		cmd: ioctlCommandType{
+			cmd:     cmd,
+			cmdType: cmdType,
+			iface:   iface,
+			data:    buf,
+		},
+	}, nil
+}
+
+// beginIovar prepares an IOVAR in a zeroed controlPool slot, writes the NUL
+// terminated IOVAR name, and returns the payload subslice for the caller to
+// populate in place.
+func (c *Cyw4343w[HostT, CacheT]) beginIovar(iface uint32, name string, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
+	nameLen := len(name) + 1
+	n := max(nameLen+payloadLen, bufLen)
+	buf, slot, err := c.allocControlBuffer(n)
+	if err != nil {
+		return nil, controlRequest{}, err
+	}
+
+	start := int(ioctlCommandHeaderLength)
+	copy(buf[start:], name)
+
+	cmd := uint32(wlcGetVar)
+	cmdType := cdcGet
+	if set {
+		cmd = wlcSetVar
+		cmdType = cdcSet
+	}
+
+	pStart := start + nameLen
+	return buf[pStart : pStart+payloadLen], controlRequest{
+		slot: slot,
+		cmd: ioctlCommandType{
+			cmd:     cmd,
+			cmdType: cmdType,
+			iface:   iface,
+			name:    name,
+			data:    buf,
+		},
+	}, nil
+}
+
+// beginBsscfgIovar prepares a SET "bsscfg:<name>" IOVAR addressed to interface
+// 0 with the target bsscfg index already written at offset 0 of the payload,
+// returning the subslice immediately following the 4-byte bsscfg index without
+// concatenating strings or allocating intermediate buffers.
+func (c *Cyw4343w[HostT, CacheT]) beginBsscfgIovar(bss uint32, name string, payloadLen int) ([]byte, controlRequest, error) {
+	nameLen := len(bsscfgPrefix) + len(name) + 1
+	totalPayload := 4 + payloadLen
+	buf, slot, err := c.allocControlBuffer(nameLen + totalPayload)
+	if err != nil {
+		return nil, controlRequest{}, err
+	}
+
+	start := int(ioctlCommandHeaderLength)
+	off := start + copy(buf[start:], bsscfgPrefix)
+	copy(buf[off:], name)
+
+	pStart := start + nameLen
+	binary.LittleEndian.PutUint32(buf[pStart:], bss)
+
+	return buf[pStart+4 : pStart+totalPayload], controlRequest{
+		slot: slot,
+		cmd: ioctlCommandType{
+			cmd:     wlcSetVar,
+			cmdType: cdcSet,
+			iface:   0,
+			name:    name,
+			data:    buf,
+		},
+	}, nil
+}
+
+func (c *Cyw4343w[HostT, CacheT]) execControl(req controlRequest) (BufferHandle, error) {
+	resp, err := c.sendIoctl(req.cmd)
+	c.controlPool.Put(req.slot)
+	return resp, err
+}
+
+func (c *Cyw4343w[HostT, CacheT]) execControlClose(req controlRequest) error {
+	resp, err := c.sendIoctl(req.cmd)
+	c.controlPool.Put(req.slot)
+	resp.Close()
+	return err
 }
 
 // maxControlPayload returns the largest payload (IOVAR name included) that fits
@@ -75,64 +183,32 @@ func (c *Cyw4343w[HostT, CacheT]) maxControlPayload() int {
 // DMA-safe control buffer. bufLen reserves room for a larger GET response; the
 // firmware never returns more bytes than the request length.
 func (c *Cyw4343w[HostT, CacheT]) ioctl(iface uint32, cmd uint32, set bool, payload []byte, bufLen int) (BufferHandle, error) {
-	n := max(len(payload), bufLen)
-	buf, release, err := c.controlBuffer(n)
+	dst, req, err := c.beginIoctl(iface, cmd, set, len(payload), bufLen)
 	if err != nil {
 		return BufferHandle{}, err
 	}
-	copy(buf[ioctlCommandHeaderLength:], payload)
-
-	cmdType := cdcGet
-	if set {
-		cmdType = cdcSet
-	}
-
-	resp, err := c.sendIoctl(ioctlCommandType{
-		cmd:     cmd,
-		cmdType: cmdType,
-		iface:   iface,
-		data:    buf,
-	})
-	release()
-	return resp, err
+	copy(dst, payload)
+	return c.execControl(req)
 }
 
 // iovar sends a GET or SET IOVAR. The request carries name followed by payload;
 // bufLen reserves room for the response of a GET.
 func (c *Cyw4343w[HostT, CacheT]) iovar(iface uint32, name string, set bool, payload []byte, bufLen int) (BufferHandle, error) {
-	nameLen := len(name) + 1
-	n := max(nameLen+len(payload), bufLen)
-	buf, release, err := c.controlBuffer(n)
+	dst, req, err := c.beginIovar(iface, name, set, len(payload), bufLen)
 	if err != nil {
 		return BufferHandle{}, err
 	}
-	copy(buf[ioctlCommandHeaderLength:], name)
-	copy(buf[int(ioctlCommandHeaderLength)+nameLen:], payload)
-
-	cmd := uint32(wlcGetVar)
-	cmdType := cdcGet
-	if set {
-		cmd = wlcSetVar
-		cmdType = cdcSet
-	}
-
-	resp, err := c.sendIoctl(ioctlCommandType{
-		cmd:     cmd,
-		cmdType: cmdType,
-		iface:   iface,
-		name:    name,
-		data:    buf,
-	})
-	release()
-	return resp, err
+	copy(dst, payload)
+	return c.execControl(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setIoctlU32(iface uint32, cmd uint32, value uint32) error {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], value)
-	resp, err := c.ioctl(iface, cmd, true, b[:], 0)
-	resp.Close()
-	return err
+	p, req, err := c.beginIoctl(iface, cmd, true, 4, 0)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(p, value)
+	return c.execControlClose(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) getIoctlU32(iface uint32, cmd uint32) (uint32, error) {
@@ -140,11 +216,13 @@ func (c *Cyw4343w[HostT, CacheT]) getIoctlU32(iface uint32, cmd uint32) (uint32,
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Close()
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return 0, errInvalidCommand
 	}
-	return binary.LittleEndian.Uint32(resp.Data), nil
+	v := binary.LittleEndian.Uint32(resp.Data)
+	resp.Close()
+	return v, nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setIoctlBuffer(iface uint32, cmd uint32, data []byte) error {
@@ -166,11 +244,12 @@ func (c *Cyw4343w[HostT, CacheT]) getIoctlBuffer(iface uint32, cmd uint32, inout
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setIovarU32(iface uint32, name string, value uint32) error {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], value)
-	resp, err := c.iovar(iface, name, true, b[:], 0)
-	resp.Close()
-	return err
+	p, req, err := c.beginIovar(iface, name, true, 4, 0)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(p, value)
+	return c.execControlClose(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) getIovarU32(iface uint32, name string) (uint32, error) {
@@ -178,11 +257,13 @@ func (c *Cyw4343w[HostT, CacheT]) getIovarU32(iface uint32, name string) (uint32
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Close()
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return 0, errInvalidCommand
 	}
-	return binary.LittleEndian.Uint32(resp.Data), nil
+	v := binary.LittleEndian.Uint32(resp.Data)
+	resp.Close()
+	return v, nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setIovarBuffer(iface uint32, name string, data []byte) error {
@@ -194,12 +275,12 @@ func (c *Cyw4343w[HostT, CacheT]) setIovarBuffer(iface uint32, name string, data
 // setBsscfgIovarU32 sets a "bsscfg:" prefixed IOVAR whose payload is the
 // bsscfg index followed by a 32-bit value.
 func (c *Cyw4343w[HostT, CacheT]) setBsscfgIovarU32(bss uint32, name string, value uint32) error {
-	var b [8]byte
-	binary.LittleEndian.PutUint32(b[0:], bss)
-	binary.LittleEndian.PutUint32(b[4:], value)
-	// bsscfg IOVARs are always addressed to the primary interface; the target
-	// BSS is selected by the index in the payload.
-	return c.setIovarBuffer(0, "bsscfg:"+name, b[:])
+	p, req, err := c.beginBsscfgIovar(bss, name, 4)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(p, value)
+	return c.execControlClose(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, error) {
@@ -208,13 +289,14 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 	}
 
 	c.iovarMutex.Lock()
-	defer c.iovarMutex.Unlock()
 
 	if err := c.busWake(); err != nil {
+		c.iovarMutex.Unlock()
 		return BufferHandle{}, err
 	}
 
 	if err := c.waitForCredits(); err != nil {
+		c.iovarMutex.Unlock()
 		return BufferHandle{}, err
 	}
 
@@ -258,6 +340,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 	err := c.write(ioTransfer(cmd.data))
 	if err != nil {
 		c.disarmIoctl()
+		c.iovarMutex.Unlock()
 		return BufferHandle{}, err
 	}
 
@@ -274,6 +357,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 			hdr := *(*ioctlHeaderType)(unsafe.Pointer(&response.Data[0]))
 			if hdr.flags&cdcfIocError != 0 || int32(hdr.status) != 0 {
 				response.Close()
+				c.iovarMutex.Unlock()
 				return BufferHandle{}, &IoctlError{
 					Command: cmd.cmd,
 					Name:    cmd.name,
@@ -281,15 +365,15 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 				}
 			}
 
-			return BufferHandle{
-				Data:    response.Data[ioctlHeaderLength:],
-				release: response.release,
-			}, nil
+			out := response.subslice(int(ioctlHeaderLength), len(response.Data))
+			c.iovarMutex.Unlock()
+			return out, nil
 		}
 		c.ioctlRespMutex.Unlock()
 
 		if time.Now().After(deadline) {
 			c.disarmIoctl()
+			c.iovarMutex.Unlock()
 			return BufferHandle{}, ErrTimeout
 		}
 

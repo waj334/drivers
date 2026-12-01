@@ -141,3 +141,87 @@ func TestBaudRateNeedsHostControl(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+type staticTransport struct {
+	rxBuf [64]byte
+	rxLen int
+	rxPos int
+}
+
+func (s *staticTransport) Read(p []byte) (int, error) {
+	if s.rxPos >= s.rxLen {
+		return 0, nil
+	}
+	n := copy(p, s.rxBuf[s.rxPos:s.rxLen])
+	s.rxPos += n
+	return n, nil
+}
+
+func (s *staticTransport) Write(p []byte) (int, error) {
+	if len(p) >= 4 && PacketType(p[0]) == PacketCommand {
+		op := binary.LittleEndian.Uint16(p[1:])
+		s.rxPos = 0
+		switch op {
+		case OpReadBDAddr:
+			evt := [13]byte{
+				byte(PacketEvent), eventCommandComplete, 10, 1,
+				byte(op), byte(op >> 8), 0,
+				0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
+			}
+			s.rxLen = copy(s.rxBuf[:], evt[:])
+		case OpReadLocalVersion:
+			evt := [15]byte{
+				byte(PacketEvent), eventCommandComplete, 12, 1,
+				byte(op), byte(op >> 8), 0,
+				9, 0x34, 0x12, 9, 0x0F, 0x00, 0x78, 0x56,
+			}
+			s.rxLen = copy(s.rxBuf[:], evt[:])
+		default:
+			// Prepend an async event before Command Complete to exercise queue + ReadPacket.
+			evt := [12]byte{
+				byte(PacketEvent), 0x3E, 0x02, 0x01, 0x02,
+				byte(PacketEvent), eventCommandComplete, 4, 1,
+				byte(op), byte(op >> 8), 0,
+			}
+			s.rxLen = copy(s.rxBuf[:], evt[:])
+		}
+	}
+	return len(p), nil
+}
+
+func TestZeroAllocHotPaths(t *testing.T) {
+	tr := &staticTransport{}
+	var dev Device
+	dev.Init(Config{
+		Transport:       tr,
+		SetHostBaudRate: func(uint32) error { return nil },
+		CommandTimeout:  100 * time.Millisecond,
+	})
+
+	payload := [16]byte{1, 2, 3, 4}
+	var rx [64]byte
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := dev.WritePacket(PacketACL, payload[:]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dev.Command(OpReset, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := dev.ReadPacket(rx[:], 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dev.Address(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dev.LocalVersion(); err != nil {
+			t.Fatal(err)
+		}
+		if err := dev.SetAddress([6]byte{1, 2, 3, 4, 5, 6}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs/op on Bluetooth hot paths, got %v", allocs)
+	}
+}

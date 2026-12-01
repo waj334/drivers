@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"strings"
 	"time"
-	"unsafe"
 )
 
 const (
@@ -150,19 +149,58 @@ func (c *Cyw4343w[HostT, CacheT]) readFirmwareCapabilities() {
 	if err != nil {
 		return
 	}
-	c.fwCaps = " " + cString(resp.Data) + " "
+	n := len(resp.Data)
+	for i, ch := range resp.Data {
+		if ch == 0 {
+			n = i
+			break
+		}
+	}
+	if n > len(c.fwCapsBuf) {
+		n = len(c.fwCapsBuf)
+	}
+	for i := 0; i < n; i++ {
+		c.fwCapsBuf[i] = resp.Data[i]
+	}
+	c.fwCapsLen = uint16(n)
 	resp.Close()
 }
 
 // HasCapability reports whether the firmware advertises the named capability
 // (for example "sae", "ap", "sta", "wme").
 func (c *Cyw4343w[HostT, CacheT]) HasCapability(name string) bool {
-	return strings.Contains(c.fwCaps, " "+name+" ")
+	if len(name) == 0 {
+		return false
+	}
+	n := int(c.fwCapsLen)
+	i := 0
+	for i < n {
+		for i < n && (c.fwCapsBuf[i] == ' ' || c.fwCapsBuf[i] == '\t' || c.fwCapsBuf[i] == '\n' || c.fwCapsBuf[i] == '\r') {
+			i++
+		}
+		start := i
+		for i < n && c.fwCapsBuf[i] != ' ' && c.fwCapsBuf[i] != '\t' && c.fwCapsBuf[i] != '\n' && c.fwCapsBuf[i] != '\r' {
+			i++
+		}
+		if i-start == len(name) {
+			match := true
+			for j := 0; j < len(name); j++ {
+				if c.fwCapsBuf[start+j] != name[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Capabilities returns the raw firmware capability string.
 func (c *Cyw4343w[HostT, CacheT]) Capabilities() string {
-	return strings.TrimSpace(c.fwCaps)
+	return strings.TrimSpace(string(c.fwCapsBuf[:c.fwCapsLen]))
 }
 
 func cString(b []byte) string {
@@ -185,7 +223,11 @@ func (c *Cyw4343w[HostT, CacheT]) macAddress(iface uint32) ([6]byte, error) {
 	if err != nil {
 		return mac, err
 	}
-	copy(mac[:], resp.Data)
+	if len(resp.Data) >= 6 {
+		for i := 0; i < 6; i++ {
+			mac[i] = resp.Data[i]
+		}
+	}
 	resp.Close()
 	return mac, nil
 }
@@ -193,7 +235,18 @@ func (c *Cyw4343w[HostT, CacheT]) macAddress(iface uint32) ([6]byte, error) {
 // SetMACAddress overrides the station MAC address. It must be called while the
 // interface is not associated.
 func (c *Cyw4343w[HostT, CacheT]) SetMACAddress(mac [6]byte) error {
-	return c.setIovarBuffer(staInterface, IovarStrCurEtheraddr, mac[:])
+	return c.setMACAddress(staInterface, mac)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) setMACAddress(iface uint32, mac [6]byte) error {
+	p, req, err := c.beginIovar(iface, IovarStrCurEtheraddr, true, 6, 0)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 6; i++ {
+		p[i] = mac[i]
+	}
+	return c.execControlClose(req)
 }
 
 // FirmwareVersion returns the WLAN firmware version string.
@@ -226,11 +279,14 @@ func (c *Cyw4343w[HostT, CacheT]) SetCountry(code string, rev int32) error {
 		rev = -1
 	}
 	// wl_country_t: country_abbrev[4], rev int32, ccode[4]
-	var b [12]byte
+	b, req, err := c.beginIovar(staInterface, IovarStrCountry, true, 12, 0)
+	if err != nil {
+		return err
+	}
 	copy(b[0:4], code)
 	binary.LittleEndian.PutUint32(b[4:], uint32(rev))
 	copy(b[8:12], code)
-	return c.setIovarBuffer(staInterface, IovarStrCountry, b[:])
+	return c.execControlClose(req)
 }
 
 // Country returns the current regulatory country code and revision.
@@ -239,11 +295,14 @@ func (c *Cyw4343w[HostT, CacheT]) Country() (string, int32, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	defer resp.Close()
 	if len(resp.Data) < 12 {
+		resp.Close()
 		return "", 0, errInvalidCommand
 	}
-	return cString(resp.Data[8:12]), int32(binary.LittleEndian.Uint32(resp.Data[4:])), nil
+	cc := cString(resp.Data[8:12])
+	rev := int32(binary.LittleEndian.Uint32(resp.Data[4:]))
+	resp.Close()
+	return cc, rev, nil
 }
 
 // JoinWPA2 connects to a WPA2-PSK (AES) protected network.
@@ -254,7 +313,15 @@ func (c *Cyw4343w[HostT, CacheT]) JoinWPA2(ctx context.Context, ssid string, pas
 	if len(passphrase) > wsecMaxPskLen {
 		return errPassphraseTooLong
 	}
-	return c.Join(ctx, ssid, SecurityWPA2AESPSK, []byte(passphrase))
+	if len(ssid) == 0 {
+		return ErrInvalidSSID
+	}
+
+	if err := c.prepareJoinKey(SecurityWPA2AESPSK, nil, passphrase, true); err != nil {
+		c.endJoin(false)
+		return err
+	}
+	return c.finishJoinSSID(ctx, ssid)
 }
 
 // Join connects the station interface to the network ssid. key is the
@@ -271,12 +338,19 @@ func (c *Cyw4343w[HostT, CacheT]) Join(ctx context.Context, ssid string, securit
 		c.endJoin(false)
 		return err
 	}
+	return c.finishJoinSSID(ctx, ssid)
+}
 
+func (c *Cyw4343w[HostT, CacheT]) finishJoinSSID(ctx context.Context, ssid string) error {
 	// wlc_ssid_t
-	var s [4 + ssidLength]byte
+	s, req, err := c.beginIoctl(staInterface, wlcSetSsid, true, 4+ssidLength, 0)
+	if err != nil {
+		c.endJoin(false)
+		return err
+	}
 	binary.LittleEndian.PutUint32(s[0:], uint32(len(ssid)))
 	copy(s[4:], ssid)
-	if err := c.setIoctlBuffer(staInterface, wlcSetSsid, s[:]); err != nil {
+	if err = c.execControlClose(req); err != nil {
 		c.endJoin(false)
 		return err
 	}
@@ -297,7 +371,11 @@ func (c *Cyw4343w[HostT, CacheT]) JoinSpecific(ctx context.Context, ap ScanResul
 	}
 
 	// wl_extjoin_params_t
-	var p [72]byte
+	p, req, err := c.beginIovar(staInterface, IovarStrJoin, true, 72, 0)
+	if err != nil {
+		c.endJoin(false)
+		return err
+	}
 	binary.LittleEndian.PutUint32(p[0:], uint32(len(ap.SSID)))
 	copy(p[4:36], ap.SSID)
 	p[36] = 0                                         // scan_type: active
@@ -305,23 +383,32 @@ func (c *Cyw4343w[HostT, CacheT]) JoinSpecific(ctx context.Context, ap ScanResul
 	binary.LittleEndian.PutUint32(p[44:], 0xFFFFFFFF) // active_time
 	binary.LittleEndian.PutUint32(p[48:], 0xFFFFFFFF) // passive_time
 	binary.LittleEndian.PutUint32(p[52:], 0xFFFFFFFF) // home_time
-	copy(p[56:62], ap.BSSID[:])
+	for i := 0; i < 6; i++ {
+		p[56+i] = ap.BSSID[i]
+	}
 	if ap.Channel != 0 {
 		binary.LittleEndian.PutUint32(p[64:], 1)
 		binary.LittleEndian.PutUint16(p[68:], chanspec20(ap.Channel))
 	}
 
-	err := c.setIovarBuffer(staInterface, IovarStrJoin, p[:])
+	err = c.execControlClose(req)
 	if IsUnsupported(err) {
 		// Older firmware: wl_join_params_t through WLC_SET_SSID.
-		var j [52]byte
-		copy(j[0:36], p[0:36])
-		copy(j[36:42], ap.BSSID[:])
-		if ap.Channel != 0 {
-			binary.LittleEndian.PutUint32(j[44:], 1)
-			binary.LittleEndian.PutUint16(j[48:], chanspec20(ap.Channel))
+		var j []byte
+		var jReq controlRequest
+		j, jReq, err = c.beginIoctl(staInterface, wlcSetSsid, true, 52, 0)
+		if err == nil {
+			binary.LittleEndian.PutUint32(j[0:], uint32(len(ap.SSID)))
+			copy(j[4:36], ap.SSID)
+			for i := 0; i < 6; i++ {
+				j[36+i] = ap.BSSID[i]
+			}
+			if ap.Channel != 0 {
+				binary.LittleEndian.PutUint32(j[44:], 1)
+				binary.LittleEndian.PutUint16(j[48:], chanspec20(ap.Channel))
+			}
+			err = c.execControlClose(jReq)
 		}
-		err = c.setIoctlBuffer(staInterface, wlcSetSsid, j[:])
 	}
 	if err != nil {
 		c.endJoin(false)
@@ -331,28 +418,36 @@ func (c *Cyw4343w[HostT, CacheT]) JoinSpecific(ctx context.Context, ap ScanResul
 	return c.waitForJoin(ctx)
 }
 
-func validateKey(security Security, key []byte) error {
+func validateKeyLen(security Security, keyLen int) error {
 	switch {
 	case security == SecurityOpen:
 		return nil
 	case security&wpa3Security != 0:
-		if len(key) == 0 || len(key) > wsecMaxSaePasswordLen {
+		if keyLen == 0 || keyLen > wsecMaxSaePasswordLen {
 			return ErrInvalidKey
 		}
-		if security&wpa2Security != 0 && (len(key) < wsecMinPskLen || len(key) > wsecMaxPskLen) {
+		if security&wpa2Security != 0 && (keyLen < wsecMinPskLen || keyLen > wsecMaxPskLen) {
 			return ErrInvalidKey
 		}
 	case security&(wpaSecurity|wpa2Security) != 0:
-		if len(key) < wsecMinPskLen || len(key) > wsecMaxPskLen {
+		if keyLen < wsecMinPskLen || keyLen > wsecMaxPskLen {
 			return ErrInvalidKey
 		}
 	}
 	return nil
 }
 
+func validateKey(security Security, key []byte) error {
+	return validateKeyLen(security, len(key))
+}
+
 // prepareJoin configures security for a join on the station interface (port of
 // whd_wifi_prepare_join).
 func (c *Cyw4343w[HostT, CacheT]) prepareJoin(security Security, key []byte) error {
+	return c.prepareJoinKey(security, key, "", false)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) prepareJoinKey(security Security, key []byte, strKey string, useStr bool) error {
 	switch {
 	case security == SecurityUnknown:
 		return ErrUnsupportedSecurity
@@ -363,7 +458,11 @@ func (c *Cyw4343w[HostT, CacheT]) prepareJoin(security Security, key []byte) err
 		return ErrUnsupportedSecurity
 	}
 
-	if err := validateKey(security, key); err != nil {
+	keyLen := len(key)
+	if useStr {
+		keyLen = len(strKey)
+	}
+	if err := validateKeyLen(security, keyLen); err != nil {
 		return err
 	}
 
@@ -412,15 +511,15 @@ func (c *Cyw4343w[HostT, CacheT]) prepareJoin(security Security, key []byte) err
 
 		if security&wpa3Security != 0 {
 			if security&wpa2Security != 0 {
-				if err := c.setPassphrase(staInterface, key); err != nil {
+				if err := c.setPassphraseAny(staInterface, key, strKey, useStr); err != nil {
 					return err
 				}
 			}
-			if err := c.setSaePassword(staInterface, key); err != nil {
+			if err := c.setSaePasswordAny(staInterface, key, strKey, useStr); err != nil {
 				return err
 			}
 		} else {
-			if err := c.setPassphrase(staInterface, key); err != nil {
+			if err := c.setPassphraseAny(staInterface, key, strKey, useStr); err != nil {
 				return err
 			}
 		}
@@ -471,32 +570,63 @@ func (c *Cyw4343w[HostT, CacheT]) prepareJoin(security Security, key []byte) err
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setPassphrase(iface uint32, key []byte) error {
-	if len(key) < wsecMinPskLen || len(key) > wsecMaxPskLen {
+	return c.setPassphraseAny(iface, key, "", false)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) setPassphraseAny(iface uint32, key []byte, strKey string, useStr bool) error {
+	keyLen := len(key)
+	if useStr {
+		keyLen = len(strKey)
+	}
+	if keyLen < wsecMinPskLen || keyLen > wsecMaxPskLen {
 		return ErrInvalidKey
 	}
-	var pmk wsecPmkType
-	pmk.keyLen = uint16(len(key))
-	pmk.flags = wsecPassphrase
-	copy(pmk.key[:], key)
 
 	// Give the radio firmware time to be ready to receive the PMK.
 	time.Sleep(time.Millisecond)
 
-	b := unsafe.Slice((*byte)(unsafe.Pointer(&pmk)), unsafe.Sizeof(pmk))
-	return c.setIoctlBuffer(iface, wlcSetWsecPmk, b)
+	// wsec_pmk_t: keyLen uint16, flags uint16, key [64]byte
+	b, req, err := c.beginIoctl(iface, wlcSetWsecPmk, true, 4+wsecMaxPskLen, 0)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint16(b[0:], uint16(keyLen))
+	binary.LittleEndian.PutUint16(b[2:], wsecPassphrase)
+	if useStr {
+		copy(b[4:], strKey)
+	} else {
+		copy(b[4:], key)
+	}
+	return c.execControlClose(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) setSaePassword(iface uint32, key []byte) error {
-	if len(key) == 0 || len(key) > wsecMaxSaePasswordLen {
+	return c.setSaePasswordAny(iface, key, "", false)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) setSaePasswordAny(iface uint32, key []byte, strKey string, useStr bool) error {
+	keyLen := len(key)
+	if useStr {
+		keyLen = len(strKey)
+	}
+	if keyLen == 0 || keyLen > wsecMaxSaePasswordLen {
 		return ErrInvalidKey
 	}
-	// wsec_sae_password_t: password_len uint16, password[128]
-	var b [2 + wsecMaxSaePasswordLen]byte
-	binary.LittleEndian.PutUint16(b[0:], uint16(len(key)))
-	copy(b[2:], key)
 
 	time.Sleep(time.Millisecond)
-	return c.setIovarBuffer(iface, IovarStrSaePassword, b[:])
+
+	// wsec_sae_password_t: password_len uint16, password[128]
+	b, req, err := c.beginIovar(iface, IovarStrSaePassword, true, 2+wsecMaxSaePasswordLen, 0)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint16(b[0:], uint16(keyLen))
+	if useStr {
+		copy(b[2:], strKey)
+	} else {
+		copy(b[2:], key)
+	}
+	return c.execControlClose(req)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) beginJoin() {
@@ -593,7 +723,7 @@ func (c *Cyw4343w[HostT, CacheT]) setJoinFlags(bss int, set, clear uint32) {
 
 // handleEvent updates internal state from a firmware event before it is
 // dispatched to waiters.
-func (c *Cyw4343w[HostT, CacheT]) handleEvent(ev *AsyncEvent) {
+func (c *Cyw4343w[HostT, CacheT]) handleEvent(ev AsyncEvent) {
 	switch ev.BssIdx {
 	case staInterface:
 		c.handleStaEvent(ev)
@@ -609,7 +739,7 @@ func (c *Cyw4343w[HostT, CacheT]) handleEvent(ev *AsyncEvent) {
 // handleStaEvent is the port of whd_wifi_join_events_handler. It stays active
 // for as long as the station is joining or joined, so link loss and
 // re-association are tracked.
-func (c *Cyw4343w[HostT, CacheT]) handleStaEvent(ev *AsyncEvent) {
+func (c *Cyw4343w[HostT, CacheT]) handleStaEvent(ev AsyncEvent) {
 	c.stateMutex.Lock()
 	if !c.staActive {
 		c.stateMutex.Unlock()
@@ -752,8 +882,17 @@ func (c *Cyw4343w[HostT, CacheT]) BSSID() ([6]byte, error) {
 	if c.IsReadyToTransceive() == ErrNotConnected {
 		return bssid, ErrNotConnected
 	}
-	_, err := c.getIoctlBuffer(staInterface, wlcGetBssid, bssid[:])
-	return bssid, err
+	resp, err := c.ioctl(staInterface, wlcGetBssid, false, nil, 6)
+	if err != nil {
+		return bssid, err
+	}
+	if len(resp.Data) >= 6 {
+		for i := 0; i < 6; i++ {
+			bssid[i] = resp.Data[i]
+		}
+	}
+	resp.Close()
+	return bssid, nil
 }
 
 // Channel returns the current hardware channel of the station interface.
@@ -763,11 +902,17 @@ func (c *Cyw4343w[HostT, CacheT]) Channel() (uint8, error) {
 
 func (c *Cyw4343w[HostT, CacheT]) channel(iface uint32) (uint8, error) {
 	// channel_info_t: hw_channel, target_channel, scan_channel (int32 each).
-	var info [12]byte
-	if _, err := c.getIoctlBuffer(iface, wlcGetChannel, info[:]); err != nil {
+	resp, err := c.ioctl(iface, wlcGetChannel, false, nil, 12)
+	if err != nil {
 		return 0, err
 	}
-	return uint8(binary.LittleEndian.Uint32(info[0:])), nil
+	if len(resp.Data) < 4 {
+		resp.Close()
+		return 0, errInvalidCommand
+	}
+	ch := uint8(binary.LittleEndian.Uint32(resp.Data[0:]))
+	resp.Close()
+	return ch, nil
 }
 
 // SetChannel sets the station channel.
@@ -779,13 +924,18 @@ func (c *Cyw4343w[HostT, CacheT]) SetChannel(channel uint8) error {
 func (c *Cyw4343w[HostT, CacheT]) Channels() ([]uint8, error) {
 	// wl_uint32_list_t: count followed by the entries.
 	maxEntries := min(64, c.maxControlPayload()/4-1)
-	resp, err := c.ioctl(staInterface, wlcGetValidChannels, false, binary.LittleEndian.AppendUint32(nil, uint32(maxEntries)), 4*(maxEntries+1))
+	p, req, err := c.beginIoctl(staInterface, wlcGetValidChannels, false, 4, 4*(maxEntries+1))
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Close()
+	binary.LittleEndian.PutUint32(p, uint32(maxEntries))
+	resp, err := c.execControl(req)
+	if err != nil {
+		return nil, err
+	}
 
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return nil, errInvalidCommand
 	}
 	n := int(binary.LittleEndian.Uint32(resp.Data))
@@ -794,6 +944,7 @@ func (c *Cyw4343w[HostT, CacheT]) Channels() ([]uint8, error) {
 	for i := range channels {
 		channels[i] = uint8(binary.LittleEndian.Uint32(resp.Data[4+4*i:]))
 	}
+	resp.Close()
 	return channels, nil
 }
 
@@ -807,16 +958,21 @@ func (c *Cyw4343w[HostT, CacheT]) ConnectedAP() (ScanResult, error) {
 
 func (c *Cyw4343w[HostT, CacheT]) bssInfo(iface uint32) (ScanResult, error) {
 	n := c.maxControlPayload() &^ 3
-	req := binary.LittleEndian.AppendUint32(nil, uint32(n))
-	resp, err := c.ioctl(iface, wlcGetBssInfo, false, req, n)
+	p, req, err := c.beginIoctl(iface, wlcGetBssInfo, false, 4, n)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	defer resp.Close()
+	binary.LittleEndian.PutUint32(p, uint32(n))
+	resp, err := c.execControl(req)
+	if err != nil {
+		return ScanResult{}, err
+	}
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return ScanResult{}, errInvalidCommand
 	}
 	r, ok := parseBssInfo(resp.Data[4:], true)
+	resp.Close()
 	if !ok {
 		return ScanResult{}, errInvalidCommand
 	}

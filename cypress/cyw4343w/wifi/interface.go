@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"pkg.si-go.dev/chip/core/hal/sdio"
 )
@@ -62,11 +61,16 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 	wlanUp                            bool
 	clmLoaded                         bool
 	apstaEnabled                      bool
-	fwCaps                            string
+	fwCapsLen                         uint16
+	fwCapsBuf                         [maxCapsBufferSize]byte
 
 	// Scratch buffer for frame headers; a field so it lives in DMA-capable
 	// memory rather than on the stack.
 	rxHeader [sdpcmHeaderLength]byte
+
+	// Per-slot generation counters for idempotent, zero-allocation BufferHandle
+	// and net.RxFrame release without heap closures.
+	rxSlotGen [128]atomic.Uint32
 
 	// Per-interface (bsscfg) receive callbacks.
 	ifaces [maxInterface]struct {
@@ -159,6 +163,14 @@ func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error 
 	c.txPool = config.TxPool
 	c.rxPool = config.RxPool
 	c.controlPool = config.ControlPool
+
+	c.ap.c = c
+	if c.requestIdCounter == 0 {
+		c.requestIdCounter = 1
+	}
+	if c.txSeq == 0 {
+		c.txSeq = 1
+	}
 
 	c.mutex.Unlock()
 	return nil
@@ -513,74 +525,48 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 }
 
 func (c *Cyw4343w[HostT, CacheT]) LoadClm() error {
-	type clmHeaderType struct {
-		flag   uint16
-		typ    uint16
-		length uint32
-		crc    uint32
-	}
-
 	if len(c.clm) == 0 {
 		return errInvalidClmImage
 	}
 
-	const clmHeaderLength = int(unsafe.Sizeof(clmHeaderType{}))
+	const clmHeaderLength = 12
 	// maxLoadLen is chosen so that the total iovar buffer (SDPCM + ioctl headers +
 	// name + CLM header + payload) is exactly 512 bytes = 8 × 64-byte SDIO blocks.
-	// This avoids a remainder block in transferBlocks whose make([]byte, 64) may
-	// land in DTCM (not IDMA-accessible), forcing a PIO fallback.
 	// Total = roundUp(ioctlCommandHeaderLength(28) + nameLen(8) + clmHeaderLength(12) + maxLoadLen, 4)
 	//       = roundUp(48 + 464, 4) = 512
 	const maxLoadLen = 464
-	var buffer [maxLoadLen + clmHeaderLength]byte
+	const chunkPayloadLen = clmHeaderLength + maxLoadLen
 
 	offset := 0
-	header := (*clmHeaderType)(unsafe.Pointer(&buffer[0]))
-	*header = clmHeaderType{
-		flag: 1<<12 | 2,
-		typ:  2,
-		crc:  0,
-	}
-
 	payload := c.clm
 	clmLength := len(c.clm)
 	for offset < clmLength {
 		n := min(maxLoadLen, clmLength-offset)
-		header.length = uint32(n)
 
-		// clmload request.
 		flags := uint16(1 << 12)
-
 		if offset == 0 {
-			// first fragment.
-			flags |= 2
+			flags |= 2 // first fragment
 		}
-
 		if offset+n == clmLength {
-			// last fragment.
-			flags |= 4
+			flags |= 4 // last fragment
 		}
 
-		header.flag = flags
-
-		copy(buffer[clmHeaderLength:clmHeaderLength+n], payload[:n])
-		payload = payload[n:]
-
-		// Clear any stale data beyond the current chunk so the padding is
-		// deterministic when we send the full buffer for block alignment.
-		for i := clmHeaderLength + n; i < len(buffer); i++ {
-			buffer[i] = 0
-		}
-
-		// Always send the full buffer so the iovar frame is block-aligned for
-		// DMA. The firmware uses header.length (not the frame size) to determine
-		// the actual CLM chunk size, so trailing zeros are ignored.
-		handle, err := c.SetIovar(IovarStrClmload, buffer[:])
+		// Build directly inside a zeroed controlPool slot so no stack/heap
+		// staging buffer is needed and the frame remains block-aligned for DMA.
+		buf, req, err := c.beginIovar(staInterface, IovarStrClmload, true, chunkPayloadLen, 0)
 		if err != nil {
 			return err
 		}
+		binary.LittleEndian.PutUint16(buf[0:], flags)
+		binary.LittleEndian.PutUint16(buf[2:], 2) // typ
+		binary.LittleEndian.PutUint32(buf[4:], uint32(n))
+		binary.LittleEndian.PutUint32(buf[8:], 0) // crc
+		copy(buf[clmHeaderLength:clmHeaderLength+n], payload[:n])
+		payload = payload[n:]
 
-		handle.Close()
+		if err = c.execControlClose(req); err != nil {
+			return err
+		}
 		offset += n
 	}
 
@@ -715,17 +701,8 @@ func (c *Cyw4343w[HostT, CacheT]) writeBackplaneValue(address uint32, length uin
 		address |= sbAccess24BFlag
 	}
 
-	var data [4]byte
-	binary.LittleEndian.PutUint32(data[:], value)
-	err = c.write(DataTransfer{
-		Data:     data[:min(4, length)],
-		Address:  address,
-		Function: uint32(backplaneFunction),
-	})
-	if err != nil {
-		return err
-	}
-	return nil
+	_, err = c.transferValue(backplaneFunction, address, min(4, length), value, true)
+	return err
 }
 
 func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint8) (uint32, error) {
@@ -739,12 +716,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint
 		address |= sbAccess24BFlag
 	}
 
-	var data [4]byte
-	err = c.read(DataTransfer{
-		Data:     data[:min(4, length)],
-		Address:  address,
-		Function: uint32(backplaneFunction),
-	})
+	raw, err := c.transferValue(backplaneFunction, address, min(4, length), 0, false)
 	if err != nil {
 		return 0, err
 	}
@@ -761,7 +733,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint
 		mask = 0xFFFF_FFFF
 	}
 
-	return binary.LittleEndian.Uint32(data[:]) & mask, nil
+	return raw & mask, nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) writeBackplaneBytes(address uint32, data []byte) error {
@@ -844,21 +816,14 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneBytes(address uint32, data []byte
 
 		// DataTransfer address within the window.
 		transAddr := address & backplaneAddressMask
-
-		// For reads, we must allocate buffer with padding.
-		readSize := transferSize + backplaneReadPaddSize
-		readBuf := make([]byte, readSize)
 		err = c.read(DataTransfer{
-			Data:     readBuf,
+			Data:     data[offset : offset+transferSize],
 			Address:  transAddr,
 			Function: uint32(backplaneFunction),
 		})
 		if err != nil {
 			return err
 		}
-
-		// Copy out payload, skipping padding
-		copy(data[offset:offset+transferSize], readBuf[backplaneReadPaddSize:])
 
 		address += transferSize
 		offset += transferSize
@@ -930,28 +895,12 @@ func (c *Cyw4343w[HostT, CacheT]) setBackplaneWindow(addr uint32) error {
 }
 
 func (c *Cyw4343w[HostT, CacheT]) writeRegisterValue(function busFunctionType, address uint32, length uint8, value uint32) error {
-	var data [4]byte
-	binary.LittleEndian.PutUint32(data[:], value)
-	return c.write(DataTransfer{
-		Data:     data[:min(4, length)],
-		Address:  address,
-		Function: uint32(function),
-	})
+	_, err := c.transferValue(function, address, min(4, length), value, true)
+	return err
 }
 
 func (c *Cyw4343w[HostT, CacheT]) readRegisterValue(function busFunctionType, address uint32, length uint8) (uint32, error) {
-	var data [4]byte
-	err := c.read(DataTransfer{
-		Data:     data[:min(4, length)],
-		Address:  address,
-		Function: uint32(function),
-	})
-
-	if err != nil {
-		return 0, err
-	}
-
-	return binary.LittleEndian.Uint32(data[:]), nil
+	return c.transferValue(function, address, min(4, length), 0, false)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) requestId() uint32 {

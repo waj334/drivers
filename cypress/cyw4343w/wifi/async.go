@@ -2,8 +2,6 @@ package wifi
 
 import (
 	"encoding/binary"
-	"fmt"
-	"os"
 	"time"
 )
 
@@ -64,7 +62,9 @@ func (c *Cyw4343w[HostT, CacheT]) processAsync(handle BufferHandle) error {
 		PayloadOffset: eventOffset + evtHeaderLength,
 		Handle:        handle,
 	}
-	copy(ev.Addr[:], evt[evtAddrOffset:evtAddrOffset+6])
+	for i := 0; i < 6; i++ {
+		ev.Addr[i] = evt[evtAddrOffset+i]
+	}
 	dataLength := binary.BigEndian.Uint32(evt[evtDataLenOffset:])
 
 	if uint64(ev.PayloadOffset)+uint64(dataLength) > uint64(len(data)) {
@@ -87,12 +87,11 @@ func (c *Cyw4343w[HostT, CacheT]) processAsync(handle BufferHandle) error {
 	}
 
 	if c.debug {
-		fmt.Fprintf(os.Stdout, "[EVENT] type=%d status=%d reason=%d flags=%#x bss=%d\n",
-			ev.Type, ev.Status, ev.Reason, ev.Flags, ev.BssIdx)
+		debugLogEvent(ev.Type, ev.Status, ev.Reason, ev.Flags, ev.BssIdx)
 	}
 
 	// Internal state tracking first; it only reads the event.
-	c.handleEvent(&ev)
+	c.handleEvent(ev)
 
 	if !c.events.Dispatch(ev) {
 		handle.Close()
@@ -108,8 +107,6 @@ func (c *Cyw4343w[HostT, CacheT]) enableEvents(bss uint32, events ...uint32) err
 		return ErrBadArgument
 	}
 
-	var buf [4 + eventMaskLength]byte
-
 	c.eventMaskMutex.Lock()
 	changed := !c.eventMaskSent[bss]
 	mask := &c.eventMask[bss]
@@ -123,15 +120,50 @@ func (c *Cyw4343w[HostT, CacheT]) enableEvents(bss uint32, events ...uint32) err
 			changed = true
 		}
 	}
-	binary.LittleEndian.PutUint32(buf[:4], bss)
-	copy(buf[4:], mask[:])
+	snapshot := *mask
 	c.eventMaskMutex.Unlock()
 
 	if !changed {
 		return nil
 	}
 
-	if err := c.setIovarBuffer(0, "bsscfg:"+IovarStrEventMsgs, buf[:]); err != nil {
+	return c.sendEventMask(bss, snapshot)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) enableEvent(bss uint32, e uint32) error {
+	if bss >= maxInterface {
+		return ErrBadArgument
+	}
+
+	c.eventMaskMutex.Lock()
+	changed := !c.eventMaskSent[bss]
+	mask := &c.eventMask[bss]
+	if e < eventMaskLength*8 {
+		bit := byte(1) << (e % 8)
+		if mask[e/8]&bit == 0 {
+			mask[e/8] |= bit
+			changed = true
+		}
+	}
+	snapshot := *mask
+	c.eventMaskMutex.Unlock()
+
+	if !changed {
+		return nil
+	}
+
+	return c.sendEventMask(bss, snapshot)
+}
+
+func (c *Cyw4343w[HostT, CacheT]) sendEventMask(bss uint32, snapshot [eventMaskLength]byte) error {
+	p, req, err := c.beginBsscfgIovar(bss, IovarStrEventMsgs, eventMaskLength)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < eventMaskLength; i++ {
+		p[i] = snapshot[i]
+	}
+	if err = c.execControlClose(req); err != nil {
 		return err
 	}
 
@@ -154,6 +186,18 @@ func (c *Cyw4343w[HostT, CacheT]) watch(bss uint32, events ...uint32) (*Waiter[A
 		return nil, ErrWatcherExhausted
 	}
 	if err := c.enableEvents(bss, events...); err != nil {
+		c.events.Unwatch(w)
+		return nil, err
+	}
+	return w, nil
+}
+
+func (c *Cyw4343w[HostT, CacheT]) watchOne(bss uint32, event uint32) (*Waiter[AsyncEvent], error) {
+	w := c.events.WatchOne(event)
+	if w == nil {
+		return nil, ErrWatcherExhausted
+	}
+	if err := c.enableEvent(bss, event); err != nil {
 		c.events.Unwatch(w)
 		return nil, err
 	}

@@ -1,9 +1,7 @@
 package wifi
 
 import (
-	"fmt"
 	"net"
-	"os"
 	"unsafe"
 
 	"pkg.si-go.dev/chip/core/hal"
@@ -53,16 +51,15 @@ func (c *Cyw4343w[HostT, CacheT]) processData(handle BufferHandle) error {
 	}
 
 	frame := net.RxFrame{
-		Data:    handle.Data[offset:],
-		Release: handle.Close,
+		Data:         handle.Data[offset:],
+		ReleaseFn:    handle.release,
+		ReleaseOwner: handle.owner,
+		ReleaseSlot:  handle.slot,
+		ReleaseGen:   handle.gen,
 	}
 
 	if c.debug {
-		fmt.Fprintf(os.Stdout, "[RX] if=%d len=%d dst=%02x:%02x:%02x:%02x:%02x:%02x src=%02x:%02x:%02x:%02x:%02x:%02x type=%02x%02x\n",
-			index, len(frame.Data),
-			frame.Data[0], frame.Data[1], frame.Data[2], frame.Data[3], frame.Data[4], frame.Data[5],
-			frame.Data[6], frame.Data[7], frame.Data[8], frame.Data[9], frame.Data[10], frame.Data[11],
-			frame.Data[12], frame.Data[13])
+		debugLogRxFrame(index, frame.Data)
 	}
 
 	callback(frame)
@@ -86,12 +83,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendEthernet(index uint8, frame []byte) error 
 	}
 
 	if c.debug {
-		fmt.Fprintf(os.Stdout, "[TX] if=%d len=%d dst=%02x:%02x:%02x:%02x:%02x:%02x src=%02x:%02x:%02x:%02x:%02x:%02x type=%02x%02x seq=%d max=%d\n",
-			index, len(frame),
-			frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
-			frame[6], frame[7], frame[8], frame[9], frame[10], frame[11],
-			frame[12], frame[13],
-			c.txSeq, c.txMax)
+		debugLogTxFrame(index, frame, c.txSeq, c.txMax)
 	}
 
 	buf := c.txPool.Get()
@@ -121,7 +113,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendEthernet(index uint8, frame []byte) error 
 		c.iovarMutex.Unlock()
 		c.txPool.Put(buf)
 		if c.debug {
-			fmt.Fprintf(os.Stdout, "[TX] not sent: %s\n", err.Error())
+			debugLogErr("[TX] not sent: ", err)
 		}
 		return err
 	}
@@ -148,7 +140,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendEthernet(index uint8, frame []byte) error 
 	c.txPool.Put(buf)
 
 	if c.debug && err != nil {
-		fmt.Fprintf(os.Stdout, "[TX] write error: %s\n", err.Error())
+		debugLogErr("[TX] write error: ", err)
 	}
 	return err
 }

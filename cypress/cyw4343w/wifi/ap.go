@@ -107,17 +107,22 @@ func apMACFromSTA(mac [6]byte) [6]byte {
 
 // bssState queries whether bsscfg bss exists and is up.
 func (c *Cyw4343w[HostT, CacheT]) bssState(bss uint32) (uint32, error) {
-	var p [4]byte
-	binary.LittleEndian.PutUint32(p[:], bss)
-	resp, err := c.iovar(staInterface, IovarStrBss, false, p[:], len(IovarStrBss)+1+4)
+	p, req, err := c.beginIovar(staInterface, IovarStrBss, false, 4, len(IovarStrBss)+1+4)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Close()
+	binary.LittleEndian.PutUint32(p, bss)
+	resp, err := c.execControl(req)
+	if err != nil {
+		return 0, err
+	}
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return 0, errInvalidCommand
 	}
-	return binary.LittleEndian.Uint32(resp.Data), nil
+	v := binary.LittleEndian.Uint32(resp.Data)
+	resp.Close()
+	return v, nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) armApWait() {
@@ -187,7 +192,7 @@ func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
 
 	// WLC_E_IF for a newly created bsscfg is also watched on the primary
 	// interface, since the AP bsscfg may not exist yet.
-	if err := c.enableEvents(staInterface, wlcEIf); err != nil {
+	if err := c.enableEvent(staInterface, wlcEIf); err != nil {
 		return err
 	}
 
@@ -202,14 +207,16 @@ func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
 	exists := err == nil
 
 	// SSID: bsscfg index, wlc_ssid_t. Setting it creates the bsscfg if needed.
-	var s [4 + 4 + ssidLength]byte
-	binary.LittleEndian.PutUint32(s[0:], apInterface)
-	binary.LittleEndian.PutUint32(s[4:], uint32(len(cfg.SSID)))
-	copy(s[8:], cfg.SSID)
+	s, sReq, err := c.beginBsscfgIovar(apInterface, IovarStrSsid, 4+ssidLength)
+	if err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(s[0:], uint32(len(cfg.SSID)))
+	copy(s[4:], cfg.SSID)
 	if !exists {
 		c.armApWait()
 	}
-	if err = c.setIovarBuffer(staInterface, "bsscfg:"+IovarStrSsid, s[:]); err != nil {
+	if err = c.execControlClose(sReq); err != nil {
 		c.stateMutex.Lock()
 		c.apWaiting = false
 		c.stateMutex.Unlock()
@@ -235,7 +242,7 @@ func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
 		}
 		mac = apMACFromSTA(sta)
 	}
-	if err = c.setIovarBuffer(apInterface, IovarStrCurEtheraddr, mac[:]); err != nil {
+	if err = c.setMACAddress(apInterface, mac); err != nil {
 		return err
 	}
 	a.mac = mac
@@ -296,10 +303,16 @@ func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
 
 	// Bring the BSS up and wait for the link event.
 	c.armApWait()
-	var up [8]byte
+	up, upReq, err := c.beginIovar(staInterface, IovarStrBss, true, 8, 0)
+	if err != nil {
+		c.stateMutex.Lock()
+		c.apWaiting = false
+		c.stateMutex.Unlock()
+		return err
+	}
 	binary.LittleEndian.PutUint32(up[0:], apInterface)
 	binary.LittleEndian.PutUint32(up[4:], bssUp)
-	if err = c.setIovarBuffer(staInterface, IovarStrBss, up[:]); err != nil {
+	if err = c.execControlClose(upReq); err != nil {
 		c.stateMutex.Lock()
 		c.apWaiting = false
 		c.stateMutex.Unlock()
@@ -331,10 +344,16 @@ func (a *AccessPoint[HostT, CacheT]) Stop() error {
 	}
 
 	c.armApWait()
-	var down [8]byte
+	down, downReq, err := c.beginIovar(staInterface, IovarStrBss, true, 8, 0)
+	if err != nil {
+		c.stateMutex.Lock()
+		c.apWaiting = false
+		c.stateMutex.Unlock()
+		return err
+	}
 	binary.LittleEndian.PutUint32(down[0:], apInterface)
 	binary.LittleEndian.PutUint32(down[4:], bssDown)
-	if err = c.setIovarBuffer(staInterface, IovarStrBss, down[:]); err != nil {
+	if err = c.execControlClose(downReq); err != nil {
 		c.stateMutex.Lock()
 		c.apWaiting = false
 		c.stateMutex.Unlock()
@@ -377,32 +396,44 @@ func (a *AccessPoint[HostT, CacheT]) Clients() ([][6]byte, error) {
 
 	// whd_maclist_t: count, then the addresses.
 	n := 4 + 6*int(maxClients)
-	req := binary.LittleEndian.AppendUint32(nil, maxClients)
-	resp, err := c.ioctl(apInterface, wlcGetAssoclist, false, req, n)
+	p, req, err := c.beginIoctl(apInterface, wlcGetAssoclist, false, 4, n)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Close()
+	binary.LittleEndian.PutUint32(p, maxClients)
+	resp, err := c.execControl(req)
+	if err != nil {
+		return nil, err
+	}
 
 	if len(resp.Data) < 4 {
+		resp.Close()
 		return nil, errInvalidCommand
 	}
 	count := int(binary.LittleEndian.Uint32(resp.Data))
 	count = min(count, (len(resp.Data)-4)/6)
 	clients := make([][6]byte, count)
 	for i := range clients {
-		copy(clients[i][:], resp.Data[4+6*i:])
+		for j := 0; j < 6; j++ {
+			clients[i][j] = resp.Data[4+6*i+j]
+		}
 	}
+	resp.Close()
 	return clients, nil
 }
 
 // Deauth disconnects the client mac with the given 802.11 reason code.
 func (a *AccessPoint[HostT, CacheT]) Deauth(mac [6]byte, reason uint16) error {
 	// scb_val_t: val, ea
-	var b [12]byte
+	b, req, err := a.c.beginIoctl(apInterface, wlcScbDeauthenticateForReason, true, 12, 0)
+	if err != nil {
+		return err
+	}
 	binary.LittleEndian.PutUint32(b[0:], uint32(reason))
-	copy(b[4:10], mac[:])
-	return a.c.setIoctlBuffer(apInterface, wlcScbDeauthenticateForReason, b[:])
+	for i := 0; i < 6; i++ {
+		b[4+i] = mac[i]
+	}
+	return a.c.execControlClose(req)
 }
 
 // DeauthAll disconnects every associated client.
@@ -422,12 +453,24 @@ func (a *AccessPoint[HostT, CacheT]) DeauthAll(reason uint16) error {
 // ClientRSSI returns the signal strength of an associated client in dBm.
 func (a *AccessPoint[HostT, CacheT]) ClientRSSI(mac [6]byte) (int32, error) {
 	// client_rssi_t: rssi, mac
-	var b [12]byte
-	copy(b[4:10], mac[:])
-	if _, err := a.c.getIoctlBuffer(apInterface, wlcGetRssi, b[:]); err != nil {
+	b, req, err := a.c.beginIoctl(apInterface, wlcGetRssi, false, 12, 12)
+	if err != nil {
 		return 0, err
 	}
-	return int32(binary.LittleEndian.Uint32(b[0:])), nil
+	for i := 0; i < 6; i++ {
+		b[4+i] = mac[i]
+	}
+	resp, err := a.c.execControl(req)
+	if err != nil {
+		return 0, err
+	}
+	if len(resp.Data) < 4 {
+		resp.Close()
+		return 0, errInvalidCommand
+	}
+	rssi := int32(binary.LittleEndian.Uint32(resp.Data[0:]))
+	resp.Close()
+	return rssi, nil
 }
 
 // SetBeaconInterval sets the beacon period in time units (1.024 ms).
@@ -447,11 +490,14 @@ func (a *AccessPoint[HostT, CacheT]) SetChannel(channel uint8) error {
 		return ErrBadArgument
 	}
 	// wl_chan_switch_t: mode u8, count u8, chspec u16, reg u8 (+pad)
-	var b [6]byte
+	b, req, err := a.c.beginIovar(apInterface, IovarStrCsa, true, 6, 0)
+	if err != nil {
+		return err
+	}
 	b[0] = 1 // mode: stop transmitting until the switch
 	b[1] = 1 // count: switch after one beacon
 	binary.LittleEndian.PutUint16(b[2:], chanspec20(channel))
-	return a.c.setIovarBuffer(apInterface, IovarStrCsa, b[:])
+	return a.c.execControlClose(req)
 }
 
 // Channel returns the AP's current channel.
@@ -461,7 +507,7 @@ func (a *AccessPoint[HostT, CacheT]) Channel() (uint8, error) {
 
 // handleApEvent tracks AP interface state (port of whd_handle_apsta_event) and
 // client association.
-func (c *Cyw4343w[HostT, CacheT]) handleApEvent(ev *AsyncEvent) {
+func (c *Cyw4343w[HostT, CacheT]) handleApEvent(ev AsyncEvent) {
 	c.stateMutex.Lock()
 	switch ev.Type {
 	case wlcEIf, wlcELink:

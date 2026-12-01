@@ -106,24 +106,41 @@ func (w *Waiter[EventT]) Pop() (EventT, bool) {
 type Dispatcher[EventT Event] struct {
 	mu      sync.Mutex
 	waiters [maxEventWaiters]*Waiter[EventT]
+	pool    [maxEventWaiters]Waiter[EventT]
+	inUse   [maxEventWaiters]bool
 }
 
 func (d *Dispatcher[EventT]) Watch(events ...uint32) *Waiter[EventT] {
-	w := &Waiter[EventT]{}
-
-	n := len(events)
-	if n > len(w.events) {
-		n = len(w.events)
-	}
-
-	for i := 0; i < n; i++ {
-		w.events[i] = events[i]
-	}
-	w.count = n
-
 	d.mu.Lock()
 	for i := 0; i < len(d.waiters); i++ {
-		if d.waiters[i] == nil {
+		if !d.inUse[i] {
+			d.inUse[i] = true
+			w := &d.pool[i]
+			*w = Waiter[EventT]{}
+			n := min(len(events), len(w.events))
+			for j := 0; j < n; j++ {
+				w.events[j] = events[j]
+			}
+			w.count = n
+			d.waiters[i] = w
+			d.mu.Unlock()
+			return w
+		}
+	}
+	d.mu.Unlock()
+
+	return nil
+}
+
+func (d *Dispatcher[EventT]) WatchOne(event uint32) *Waiter[EventT] {
+	d.mu.Lock()
+	for i := 0; i < len(d.waiters); i++ {
+		if !d.inUse[i] {
+			d.inUse[i] = true
+			w := &d.pool[i]
+			*w = Waiter[EventT]{}
+			w.events[0] = event
+			w.count = 1
 			d.waiters[i] = w
 			d.mu.Unlock()
 			return w
@@ -141,9 +158,11 @@ func (d *Dispatcher[EventT]) Unwatch(w *Waiter[EventT]) {
 
 	d.mu.Lock()
 
+	slot := -1
 	for i := 0; i < len(d.waiters); i++ {
 		if d.waiters[i] == w {
 			d.waiters[i] = nil
+			slot = i
 			break
 		}
 	}
@@ -157,6 +176,10 @@ func (d *Dispatcher[EventT]) Unwatch(w *Waiter[EventT]) {
 			break
 		}
 		event.Close()
+	}
+
+	if slot >= 0 {
+		d.inUse[slot] = false
 	}
 
 	d.mu.Unlock()

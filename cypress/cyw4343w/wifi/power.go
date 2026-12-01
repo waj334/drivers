@@ -123,33 +123,41 @@ func isMulticast(mac [6]byte) bool {
 }
 
 // multicastList reads the firmware multicast filter list.
-func (c *Cyw4343w[HostT, CacheT]) multicastList() ([][6]byte, error) {
+func (c *Cyw4343w[HostT, CacheT]) multicastList() ([maxMulticastEntries][6]byte, int, error) {
+	var list [maxMulticastEntries][6]byte
 	const listLen = 4 + maxMulticastEntries*6
 	resp, err := c.iovar(staInterface, IovarStrMcastList, false, nil, len(IovarStrMcastList)+1+listLen)
 	if err != nil {
-		return nil, err
+		return list, 0, err
 	}
-	defer resp.Close()
 
 	if len(resp.Data) < 4 {
-		return nil, errInvalidCommand
+		resp.Close()
+		return list, 0, errInvalidCommand
 	}
 	n := int(binary.LittleEndian.Uint32(resp.Data))
 	n = min(min(n, maxMulticastEntries), (len(resp.Data)-4)/6)
-	list := make([][6]byte, n)
-	for i := range list {
-		copy(list[i][:], resp.Data[4+6*i:])
+	for i := 0; i < n; i++ {
+		for j := 0; j < 6; j++ {
+			list[i][j] = resp.Data[4+6*i+j]
+		}
 	}
-	return list, nil
+	resp.Close()
+	return list, n, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setMulticastList(list [][6]byte) error {
-	b := make([]byte, 4+6*len(list))
-	binary.LittleEndian.PutUint32(b, uint32(len(list)))
-	for i, mac := range list {
-		copy(b[4+6*i:], mac[:])
+func (c *Cyw4343w[HostT, CacheT]) setMulticastList(list [maxMulticastEntries][6]byte, n int) error {
+	b, req, err := c.beginIovar(staInterface, IovarStrMcastList, true, 4+6*n, 0)
+	if err != nil {
+		return err
 	}
-	return c.setIovarBuffer(staInterface, IovarStrMcastList, b)
+	binary.LittleEndian.PutUint32(b, uint32(n))
+	for i := 0; i < n; i++ {
+		for j := 0; j < 6; j++ {
+			b[4+6*i+j] = list[i][j]
+		}
+	}
+	return c.execControlClose(req)
 }
 
 // RegisterMulticastAddress adds mac to the multicast filter so frames sent to
@@ -160,21 +168,26 @@ func (c *Cyw4343w[HostT, CacheT]) RegisterMulticastAddress(mac [6]byte) error {
 	}
 
 	c.mcastMutex.Lock()
-	defer c.mcastMutex.Unlock()
 
-	list, err := c.multicastList()
+	list, n, err := c.multicastList()
 	if err != nil {
+		c.mcastMutex.Unlock()
 		return err
 	}
-	for _, m := range list {
-		if m == mac {
+	for i := 0; i < n; i++ {
+		if list[i] == mac {
+			c.mcastMutex.Unlock()
 			return nil
 		}
 	}
-	if len(list) >= maxMulticastEntries {
+	if n >= maxMulticastEntries {
+		c.mcastMutex.Unlock()
 		return ErrMulticastListFull
 	}
-	return c.setMulticastList(append(list, mac))
+	list[n] = mac
+	err = c.setMulticastList(list, n+1)
+	c.mcastMutex.Unlock()
+	return err
 }
 
 // UnregisterMulticastAddress removes mac from the multicast filter.
@@ -184,17 +197,23 @@ func (c *Cyw4343w[HostT, CacheT]) UnregisterMulticastAddress(mac [6]byte) error 
 	}
 
 	c.mcastMutex.Lock()
-	defer c.mcastMutex.Unlock()
 
-	list, err := c.multicastList()
+	list, n, err := c.multicastList()
 	if err != nil {
+		c.mcastMutex.Unlock()
 		return err
 	}
-	for i, m := range list {
-		if m == mac {
-			return c.setMulticastList(append(list[:i], list[i+1:]...))
+	for i := 0; i < n; i++ {
+		if list[i] == mac {
+			for j := i; j+1 < n; j++ {
+				list[j] = list[j+1]
+			}
+			err = c.setMulticastList(list, n-1)
+			c.mcastMutex.Unlock()
+			return err
 		}
 	}
+	c.mcastMutex.Unlock()
 	return ErrNotRegistered
 }
 

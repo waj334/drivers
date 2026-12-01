@@ -1,6 +1,7 @@
 package wifi
 
 import (
+	"encoding/binary"
 	"sync"
 
 	"pkg.si-go.dev/chip/core/hal/sdio"
@@ -28,6 +29,89 @@ func (c *Cyw4343w[HostT, CacheT]) write(transfer DataTransfer) error {
 
 func (c *Cyw4343w[HostT, CacheT]) read(transfer DataTransfer) error {
 	return c.transfer(transfer, false)
+}
+
+// transferValue reads or writes a 1..4 byte register or backplane value without
+// constructing a caller slice, avoiding heap escape of 4-byte scratch arrays on
+// hot polling and bus-wake paths.
+func (c *Cyw4343w[HostT, CacheT]) transferValue(function busFunctionType, address uint32, length uint8, value uint32, write bool) (uint32, error) {
+	direction := sdio.Read
+	if write {
+		direction = sdio.Write
+	}
+
+	transferMutex.Lock()
+
+	if length == 1 {
+		args := sdio.CMD52Args{
+			Address:   address,
+			Raw:       sdio.Normal,
+			Function:  uint32(function),
+			ReadWrite: direction,
+		}
+		if write {
+			args.Data = value & 0xFF
+		}
+
+		resp, err := c.host.SendCommand(sdio.Command{
+			Class:    sdio.CMD52,
+			Argument: args.Value(),
+		})
+		if err != nil {
+			transferMutex.Unlock()
+			return 0, err
+		}
+
+		r5 := sdio.R5(resp[0])
+		if r5.Flags()&sdio.R5ErrorBits != 0 {
+			transferMutex.Unlock()
+			return 0, sdio.ErrCommandFail
+		}
+
+		var out uint32
+		if !write {
+			out = uint32(r5.Data())
+		}
+		transferMutex.Unlock()
+		return out, nil
+	}
+
+	buf := smallTransferBuf[:length]
+	if write {
+		binary.LittleEndian.PutUint32(smallTransferBuf[:4], value)
+	} else {
+		binary.LittleEndian.PutUint32(smallTransferBuf[:4], 0)
+	}
+
+	resp, err := c.host.SendCommand(sdio.Command{
+		Data:  buf,
+		Class: sdio.CMD53,
+		Argument: sdio.CMD53Args{
+			Count:     uint32(length),
+			Address:   address,
+			OpCode:    sdio.Incrementing,
+			BlockMode: sdio.Bytes,
+			Function:  uint32(function),
+			ReadWrite: direction,
+		}.Value(),
+	})
+	if err != nil {
+		transferMutex.Unlock()
+		return 0, err
+	}
+
+	r5 := sdio.R5(resp[0])
+	if r5.Flags()&sdio.R5ErrorBits != 0 {
+		transferMutex.Unlock()
+		return 0, sdio.ErrCommandFail
+	}
+
+	var out uint32
+	if !write {
+		out = binary.LittleEndian.Uint32(smallTransferBuf[:4])
+	}
+	transferMutex.Unlock()
+	return out, nil
 }
 
 func (c *Cyw4343w[HostT, CacheT]) transfer(transfer DataTransfer, write bool) error {

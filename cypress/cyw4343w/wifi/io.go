@@ -1,9 +1,11 @@
 package wifi
 
 import (
+	"cache"
 	"encoding/binary"
-	"fmt"
-	"os"
+	"unsafe"
+
+	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
 const (
@@ -66,7 +68,7 @@ func (c *Cyw4343w[HostT, CacheT]) poll() error {
 		more, err := c.receiveOnePacket()
 		if err != nil {
 			if c.debug {
-				fmt.Fprintf(os.Stdout, "[POLL] receiveOnePacket error: %s\n", err.Error())
+				debugLogErr("[POLL] receiveOnePacket error: ", err)
 			}
 			return err
 		}
@@ -139,7 +141,7 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 		}
 		c.abortRead()
 		if c.debug {
-			fmt.Fprintf(os.Stdout, "[POLL] dropped rx frame len=%d (no buffer)\n", length)
+			debugLogU32("[POLL] dropped rx frame len=", uint32(length), " (no buffer)\n")
 		}
 		return BufferHandle{}, true, nil
 	}
@@ -158,16 +160,30 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 	}
 	c.rxPool.CompleteRx(rest)
 
-	released := false
+	slotPtr := unsafe.Pointer(&data[0])
+	idx := c.rxPool.SlotIndex(slotPtr)
+	var gen uint32
+	if idx < uintptr(len(c.rxSlotGen)) {
+		gen = c.rxSlotGen[idx].Add(1)
+	}
 	return BufferHandle{
-		Data: data[:length],
-		release: func() {
-			if !released {
-				released = true
-				c.rxPool.Put(data)
-			}
-		},
+		Data:    data[:length],
+		release: releaseRxSlot[HostT, CacheT],
+		owner:   unsafe.Pointer(c),
+		slot:    slotPtr,
+		gen:     gen,
 	}, true, nil
+}
+
+func releaseRxSlot[HostT sdio.Host, CacheT cache.CacheOps](owner, slot unsafe.Pointer, gen uint32) {
+	c := (*Cyw4343w[HostT, CacheT])(owner)
+	idx := c.rxPool.SlotIndex(slot)
+	if idx < uintptr(len(c.rxSlotGen)) {
+		if !c.rxSlotGen[idx].CompareAndSwap(gen, gen+1) {
+			return
+		}
+	}
+	c.rxPool.PutSlot(slot)
 }
 
 func (c *Cyw4343w[HostT, CacheT]) receiveOnePacket() (bool, error) {
@@ -183,7 +199,7 @@ func (c *Cyw4343w[HostT, CacheT]) receiveOnePacket() (bool, error) {
 	// Process the packet. Malformed frames are dropped but do not stop the
 	// drain loop.
 	if err = c.processRxPacket(handle); err != nil && c.debug {
-		fmt.Fprintf(os.Stdout, "[POLL] dropped malformed frame: %s\n", err.Error())
+		debugLogErr("[POLL] dropped malformed frame: ", err)
 	}
 	return more, nil
 }
