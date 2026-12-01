@@ -1,8 +1,6 @@
 package display
 
 import (
-	"fmt"
-
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/dsihost"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/ltdc"
 	"pkg.si-go.dev/drivers/core/display"
@@ -53,8 +51,12 @@ func dsiColorFormat(format display.PixelFormat) (dsihost.ColorCoding, dsihost.Co
 		return dsihost.ColorRGB888, dsihost.ColorMux24Bit, nil
 
 	default:
-		return 0, 0, fmt.Errorf("display: format %v is not supported on the DSI link", format)
+		return 0, 0, display.ErrInvalidPixelFormat
 	}
+}
+
+func scalePixelsToLaneBytes(pixels, laneByteClockHz, pixelClockHz uint32) uint32 {
+	return uint32(uint64(pixels) * uint64(laneByteClockHz) / uint64(pixelClockHz))
 }
 
 // DSIConfigForSurface builds the DSI host configuration for the given surface.
@@ -63,10 +65,7 @@ func dsiColorFormat(format display.PixelFormat) (dsihost.ColorCoding, dsihost.Co
 // match the panel's native resolution.
 func DSIConfigForSurface(surface display.Surface, laneByteClockHz, pixelClockHz uint32) (dsihost.Config, error) {
 	if surface.Width != Width || surface.Height != Height {
-		return dsihost.Config{}, fmt.Errorf(
-			"display: surface %dx%d does not match panel %dx%d",
-			surface.Width, surface.Height, Width, Height,
-		)
+		return dsihost.Config{}, display.ErrInvalidSurface
 	}
 
 	colorCoding, colorMux, err := dsiColorFormat(surface.Format)
@@ -77,14 +76,10 @@ func DSIConfigForSurface(surface display.Surface, laneByteClockHz, pixelClockHz 
 	activeW := uint32(surface.Width)
 	activeH := uint32(surface.Height)
 
-	scale := func(pixels uint32) uint32 {
-		return uint32(uint64(pixels) * uint64(laneByteClockHz) / uint64(pixelClockHz))
-	}
-
-	hsa := scale(hSyncLen)
-	hbp := scale(hBackPorch)
+	hsa := scalePixelsToLaneBytes(hSyncLen, laneByteClockHz, pixelClockHz)
+	hbp := scalePixelsToLaneBytes(hBackPorch, laneByteClockHz, pixelClockHz)
 	// HLINE is the TOTAL line in the pixel domain, scaled once to lane-byte cycles.
-	hline := scale(hSyncLen + hBackPorch + activeW + hFrontPorch)
+	hline := scalePixelsToLaneBytes(hSyncLen+hBackPorch+activeW+hFrontPorch, laneByteClockHz, pixelClockHz)
 
 	return dsihost.Config{
 		Enable: true,

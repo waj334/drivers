@@ -1,7 +1,6 @@
 package display
 
 import (
-	"fmt"
 	"time"
 
 	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/dsihost"
@@ -39,8 +38,13 @@ type Config struct {
 	BacklightPin pin.Pin
 }
 
-func New(config Config) *GigaDisplay {
-	return &GigaDisplay{
+var instance GigaDisplay
+
+// Display is the single Arduino Giga Display Shield instance.
+var Display = &instance
+
+func (g *GigaDisplay) Configure(config Config) {
+	*g = GigaDisplay{
 		LTDC:         ltdc.LTDC{},
 		DSI:          dsihost.DSIHOST,
 		ResetPin:     config.ResetPin,
@@ -51,6 +55,11 @@ func New(config Config) *GigaDisplay {
 		surface:   config.Surface,
 		config:    config.PipelineConfig,
 	}
+}
+
+func New(config Config) *GigaDisplay {
+	instance.Configure(config)
+	return &instance
 }
 
 func (g *GigaDisplay) Bounds() display.Rect {
@@ -108,7 +117,7 @@ func (g *GigaDisplay) Init() error {
 	case display.RGB888:
 		fillRGB888(g.surface, g.fillColor)
 	default:
-		return fmt.Errorf("unsupported surface format: %v", g.surface.Format)
+		return display.ErrInvalidPixelFormat
 	}
 
 	// Hardware reset before the DSI link starts talking to the panel.
@@ -142,18 +151,20 @@ func (g *GigaDisplay) Init() error {
 	return g.SetBacklight(0xFF)
 }
 
+func keepFirstErr(first, err error) error {
+	if first != nil {
+		return first
+	}
+	return err
+}
+
 func (g *GigaDisplay) DeInit() error {
 	var firstErr error
-	remember := func(err error) {
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
 
-	remember(g.SetBacklight(0))
-	remember(g.DisplayOff())
+	firstErr = keepFirstErr(firstErr, g.SetBacklight(0))
+	firstErr = keepFirstErr(firstErr, g.DisplayOff())
 	time.Sleep(20 * time.Millisecond)
-	remember(g.SleepIn())
+	firstErr = keepFirstErr(firstErr, g.SleepIn())
 
 	g.DSI.Stop()
 	g.LTDC.Disable()
