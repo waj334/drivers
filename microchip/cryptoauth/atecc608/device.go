@@ -91,6 +91,9 @@ func New[T cryptoauth.Transport, C crc.CRC, H hash.SHA256](t T, c C, h H) (*Devi
 // this package.
 func (d *Device[T, C, H]) Core() *cryptoauth.Device[T, C] { return d.dev }
 
+// Hash returns the host-side SHA-256 implementation configured for d.
+func (d *Device[T, C, H]) Hash() H { return d.sha }
+
 // Initialize wakes the device, verifies that it is an ATECC608, and reads the
 // serial number and the clock divider (which selects command execution
 // times).
