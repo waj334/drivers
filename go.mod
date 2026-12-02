@@ -1,8 +1,6 @@
 module pkg.si-go.dev/drivers
 
-go 1.24.2
-
-replace pkg.si-go.dev/chip => /home/waj334/Projects/chip
+go 1.23.0
 
 require (
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b
