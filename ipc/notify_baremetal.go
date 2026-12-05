@@ -4,70 +4,50 @@ package ipc
 
 import (
 	"context"
-	"runtime"
-	"sync/atomic"
-	"unsafe"
+	"event"
+	"time"
 )
 
-//sigo:extern runtime.getgPtr
-func getgPtr() unsafe.Pointer
+// cancelPoll bounds how long a wait with a cancelable context sleeps before
+// re-checking it: an Event cannot be woken by ctx.Done, so cancellation
+// without a deadline is noticed within this interval.
+const cancelPoll = 10 * time.Millisecond
 
-//sigo:extern runtime.goparkRestore
-func goparkRestore(ptr unsafe.Pointer, state uint32)
-
-//sigo:extern runtime.goresume
-func goresume(ptr unsafe.Pointer)
-
-//sigo:extern runtime.schedLockAcquire
-func schedLockAcquire() uint32
-
-//sigo:extern runtime.schedLockRelease
-func schedLockRelease(state uint32)
-
+// channelNotify parks the waiting goroutine until the doorbell ISR signals.
 type channelNotify struct {
-	waiter   uintptr
-	notified uint32
+	ev event.Event
 }
 
 func (n *channelNotify) init() {}
 
-// signal is 100% ISR-safe and zero-allocation: it records a wakeup token and
-// resumes any parked goroutine via the scheduler spinlock without touching Go chans.
-func (n *channelNotify) signal() {
-	atomic.StoreUint32(&n.notified, 1)
-	if g := atomic.SwapUintptr(&n.waiter, 0); g != 0 {
-		goresume(unsafe.Pointer(g))
-	}
-}
+// signal is ISR-safe and does not allocate.
+func (n *channelNotify) signal() { n.ev.Signal() }
 
-func (n *channelNotify) clearBeforeCheck() {
-	atomic.StoreUint32(&n.notified, 0)
-}
+// clearBeforeCheck drops stale wakeups before the caller checks the ring; a
+// signal that arrives after it makes the following wait return at once.
+func (n *channelNotify) clearBeforeCheck() { n.ev.Clear() }
 
+// wait parks until signalled. With a cancelable context it wakes at least
+// every cancelPoll (or at the deadline, if sooner) and returns nil, so the
+// caller re-checks the ring and calls wait again, which reports ctx.Err.
 func (n *channelNotify) wait(ctx context.Context) error {
-	if ctx != nil && ctx.Done() != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+	if ctx == nil || ctx.Done() == nil {
+		n.ev.Wait()
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d := cancelPoll
+	if dl, ok := ctx.Deadline(); ok {
+		if until := time.Until(dl); until < d {
+			d = until
 		}
-		runtime.Gosched()
-		return nil
 	}
-
-	g := uintptr(getgPtr())
-	if g == 0 {
-		runtime.Gosched()
-		return nil
+	if d <= 0 {
+		// The deadline has passed; ctx.Err may lag until its timer runs.
+		return context.DeadlineExceeded
 	}
-
-	state := schedLockAcquire()
-	if atomic.SwapUint32(&n.notified, 0) != 0 {
-		schedLockRelease(state)
-		return nil
-	}
-	atomic.StoreUintptr(&n.waiter, g)
-	goparkRestore(unsafe.Pointer(g), state)
-	atomic.CompareAndSwapUintptr(&n.waiter, g, 0)
+	n.ev.WaitTimeout(d)
 	return nil
 }

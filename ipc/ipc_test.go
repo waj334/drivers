@@ -100,7 +100,7 @@ func TestChannelConcurrentBackpressureAndClose(t *testing.T) {
 	bellTx := &mockDoorbellEnd{pair: pair, isEndB: false}
 	bellRx := &mockDoorbellEnd{pair: pair, isEndB: true}
 
-	var producer, consumer Channel[sampleMsg]
+	var producer, consumer Channel[sampleMsg, *mockDoorbellEnd]
 	if err := producer.InitProducer(&shared.Header, shared.Slots[:], bellTx); err != nil {
 		t.Fatalf("InitProducer: %v", err)
 	}
@@ -139,5 +139,49 @@ func TestChannelConcurrentBackpressureAndClose(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatalf("producer error: %v", err)
+	}
+}
+
+// A zero-value doorbell (NoDoorbell{} or a nil pointer) means "no doorbell":
+// the channel must not call it, and Send/Recv fall back to yielding.
+func TestChannelWithoutDoorbell(t *testing.T) {
+	t.Run("NoDoorbell", func(t *testing.T) {
+		var shared SharedRing16[sampleMsg]
+		var tx, rx Channel[sampleMsg, NoDoorbell]
+		runNoBell(t, &shared, &tx, &rx, NoDoorbell{}, NoDoorbell{})
+	})
+	t.Run("nil pointer", func(t *testing.T) {
+		var shared SharedRing16[sampleMsg]
+		var tx, rx Channel[sampleMsg, *mockDoorbellEnd]
+		// A call through the nil pointer would panic in mockDoorbellEnd.
+		runNoBell(t, &shared, &tx, &rx, nil, nil)
+	})
+}
+
+func runNoBell[B Doorbell](t *testing.T, shared *SharedRing16[sampleMsg], tx, rx *Channel[sampleMsg, B], txBell, rxBell B) {
+	t.Helper()
+	if err := tx.InitProducer(&shared.Header, shared.Slots[:], txBell); err != nil {
+		t.Fatalf("InitProducer: %v", err)
+	}
+	if err := rx.AttachConsumer(&shared.Header, shared.Slots[:], rxBell); err != nil {
+		t.Fatalf("AttachConsumer: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	const total = 100 // more than the ring holds, so Send has to wait
+	go func() {
+		for i := uint32(0); i < total; i++ {
+			_ = tx.Send(ctx, sampleMsg{Seq: i})
+		}
+	}()
+	for i := uint32(0); i < total; i++ {
+		msg, err := rx.Recv(ctx)
+		if err != nil {
+			t.Fatalf("Recv(%d): %v", i, err)
+		}
+		if msg.Seq != i {
+			t.Fatalf("Recv(%d) got seq %d", i, msg.Seq)
+		}
 	}
 }
