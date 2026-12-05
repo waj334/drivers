@@ -1,8 +1,8 @@
 package display
 
 import (
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/dsihost"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/hal/ltdc"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/dsihost"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/hal/ltdc"
 	"pkg.si-go.dev/drivers/core/display"
 )
 

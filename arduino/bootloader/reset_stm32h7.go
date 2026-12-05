@@ -4,9 +4,9 @@ package bootloader
 
 import (
 	"pkg.si-go.dev/chip/arm/cortexm"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/reg/pwr"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/reg/rcc"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/cm7/reg/rtc"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/reg/pwr"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/reg/rcc"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/st/stm32h7x7/reg/rtc"
 )
 
 func clearBootloaderMagic(_ uint32) {}
