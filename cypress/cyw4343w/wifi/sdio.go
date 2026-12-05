@@ -18,7 +18,9 @@ var transferMutex sync.Mutex
 // smallTransferBuf stages 2..blockSize byte CMD53 transfers in static RAM
 // (.bss) so SDIO DMA never touches caller stack/heap buffers (which may live
 // in DTCM or D-cached SDRAM) and tail-block transfers avoid per-packet heap
-// allocations. Access is serialized by transferMutex.
+// allocations. Access is serialized by transferMutex. It is the default
+// Cyw4343w.smallBuf; Config.TransferBuffer replaces it where .bss is not
+// DMA-reachable.
 //
 //sigo:align 32
 var smallTransferBuf [blockSize]byte
@@ -76,11 +78,11 @@ func (c *Cyw4343w[HostT, CacheT]) transferValue(function busFunctionType, addres
 		return out, nil
 	}
 
-	buf := smallTransferBuf[:length]
+	buf := c.smallBuf[:length]
 	if write {
-		binary.LittleEndian.PutUint32(smallTransferBuf[:4], value)
+		binary.LittleEndian.PutUint32(c.smallBuf[:4], value)
 	} else {
-		binary.LittleEndian.PutUint32(smallTransferBuf[:4], 0)
+		binary.LittleEndian.PutUint32(c.smallBuf[:4], 0)
 	}
 
 	resp, err := c.host.SendCommand(sdio.Command{
@@ -108,7 +110,7 @@ func (c *Cyw4343w[HostT, CacheT]) transferValue(function busFunctionType, addres
 
 	var out uint32
 	if !write {
-		out = binary.LittleEndian.Uint32(smallTransferBuf[:4])
+		out = binary.LittleEndian.Uint32(c.smallBuf[:4])
 	}
 	transferMutex.Unlock()
 	return out, nil
@@ -173,7 +175,7 @@ func (c *Cyw4343w[HostT, CacheT]) transfer(transfer DataTransfer, write bool) er
 	}
 
 	// Transfer 2-63 bytes using CMD53 in byte mode via the static staging buffer.
-	buf := smallTransferBuf[:len(transfer.Data)]
+	buf := c.smallBuf[:len(transfer.Data)]
 	if write {
 		copy(buf, transfer.Data)
 	}
@@ -250,7 +252,7 @@ func (c *Cyw4343w[HostT, CacheT]) transferBlocks(transfer DataTransfer, write bo
 
 	if remaining > 0 {
 		// Stage the remaining bytes in the static DMA-safe block buffer.
-		b := smallTransferBuf[:]
+		b := c.smallBuf
 		if write {
 			copy(b, transfer.Data[fullBlockBytes:])
 			clear(b[remaining:])

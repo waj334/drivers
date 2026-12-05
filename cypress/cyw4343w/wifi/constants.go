@@ -636,6 +636,13 @@ const (
 )
 
 /* SDIO_TO_SB_MAILBOX bits corresponding to intstatus bits */
+// sdiodSepIntCtl (Separate Interrupt Control) bits.
+const (
+	sepIntrCtlMask = 1 << 0 /* Out-of-band interrupt mask */
+	sepIntrCtlEn   = 1 << 1 /* Out-of-band interrupt output enable */
+	sepIntrCtlPol  = 1 << 2 /* Out-of-band interrupt polarity: 1 = active high */
+)
+
 const (
 	smbNak    = 1 << 0 /* To SB Mailbox Frame NAK */
 	smbIntAck = 1 << 1 /* To SB Mailbox Host Interrupt ACK */

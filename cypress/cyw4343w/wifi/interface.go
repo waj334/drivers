@@ -13,7 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"pkg.si-go.dev/chip/core/hal"
 	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
@@ -40,6 +42,18 @@ type Config[HostT sdio.Host, CacheT cache.CacheOps] struct {
 	Nvram    []byte
 	Clm      []byte
 	Debug    bool
+
+	// HostWakeOOB enables the chip's out-of-band interrupt: WL_HOST_WAKE
+	// (the chip's GPIO0) is driven high while the chip has an interrupt
+	// pending for the host. Leave it false to rely on polling only.
+	HostWakeOOB bool
+
+	// TransferBuffer, if set, replaces the driver's static buffer for
+	// staging 2..63 byte CMD53 transfers and tail blocks. It must hold at
+	// least 64 bytes, be 32-byte aligned and lie in memory the host's DMA can
+	// reach. Set it when .bss is not DMA-reachable, as on the STM32H747
+	// Cortex-M4, whose RAM is D2 SRAM that SDMMC1 cannot access.
+	TransferBuffer []byte
 
 	TxPool      *pool.FixedPool[CacheT]
 	RxPool      *pool.FixedPool[CacheT]
@@ -108,6 +122,12 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 
 	debug bool
 
+	hostWakeOOB bool
+
+	// smallBuf stages short CMD53 transfers: Config.TransferBuffer or
+	// smallTransferBuf. Access is serialized by transferMutex.
+	smallBuf []byte
+
 	mutex          sync.Mutex // Serializes bus polling and bring-up.
 	iovarMutex     sync.Mutex // Serializes F2 transmissions (IOCTLs and data).
 	ioctlRespMutex sync.Mutex
@@ -159,6 +179,16 @@ func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error 
 	c.nvram = config.Nvram
 	c.clm = config.Clm
 	c.debug = config.Debug
+	c.hostWakeOOB = config.HostWakeOOB
+
+	c.smallBuf = smallTransferBuf[:]
+	if config.TransferBuffer != nil {
+		if len(config.TransferBuffer) < blockSize || uintptr(unsafe.Pointer(&config.TransferBuffer[0]))%32 != 0 {
+			c.mutex.Unlock()
+			return hal.ErrInvalidBuffer
+		}
+		c.smallBuf = config.TransferBuffer[:blockSize]
+	}
 
 	c.txPool = config.TxPool
 	c.rxPool = config.RxPool
@@ -425,7 +455,14 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 		return err
 	}
 
-	// TODO: Set up host-wake signals.
+	// Route interrupts to WL_HOST_WAKE as well (active high), as WHD does in
+	// whd_bus_sdio_init_oob_intr. The in-band SDIO interrupt still works.
+	if c.hostWakeOOB {
+		err = c.writeRegisterValue(busFunction, sdiodSepIntCtl, 1, sepIntrCtlMask|sepIntrCtlEn|sepIntrCtlPol)
+		if err != nil {
+			return err
+		}
+	}
 
 	// Enable F2 interrupt only.
 	err = c.writeRegisterValue(busFunction, sdiodCccrInten, 1, 0x01|0x04)
