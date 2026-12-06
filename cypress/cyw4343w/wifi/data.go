@@ -23,12 +23,12 @@ const (
 //
 // The callback runs on the goroutine that polls the driver. It must not block
 // and must not call back into the driver.
-func (c *Cyw4343w[HostT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
+func (c *Cyw4343w[BusT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
 	c.ifaces[staInterface].rxCallback = fn
 }
 
 // processData handles incoming data frames from SDPCM channel 2.
-func (c *Cyw4343w[HostT, CacheT]) processData(handle BufferHandle) error {
+func (c *Cyw4343w[BusT, CacheT]) processData(handle BufferHandle) error {
 	if len(handle.Data) < bcdHeaderLength {
 		handle.Close()
 		return nil
@@ -68,11 +68,11 @@ func (c *Cyw4343w[HostT, CacheT]) processData(handle BufferHandle) error {
 
 // SendEthernet transmits a raw Ethernet frame on the station (primary)
 // interface.
-func (c *Cyw4343w[HostT, CacheT]) SendEthernet(frame []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) SendEthernet(frame []byte) error {
 	return c.sendEthernet(staInterface, frame)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) sendEthernet(index uint8, frame []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) sendEthernet(index uint8, frame []byte) error {
 	if len(frame) < ethernetHeaderLength {
 		return hal.ErrInvalidBuffer
 	}
@@ -133,7 +133,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendEthernet(index uint8, frame []byte) error 
 	c.txSeq++
 
 	c.txPool.PrepareTx(pkt)
-	err = c.write(ioTransfer(pkt))
+	err = c.bus.writeBytes(wlanFunction, 0, pkt)
 	c.iovarMutex.Unlock()
 
 	// Release the buffer back to the pool.

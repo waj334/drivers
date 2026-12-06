@@ -59,7 +59,7 @@ type StartOptions struct {
 
 // Start brings the WLAN function up after Initialize: it loads the CLM blob,
 // configures the bus protocol, APSTA mode and country, and sends WLC_UP.
-func (c *Cyw4343w[HostT, CacheT]) Start(opts StartOptions) error {
+func (c *Cyw4343w[BusT, CacheT]) Start(opts StartOptions) error {
 	if c.wlanUp {
 		return nil
 	}
@@ -123,7 +123,7 @@ func (c *Cyw4343w[HostT, CacheT]) Start(opts StartOptions) error {
 }
 
 // Up sends WLC_UP to bring the radio up.
-func (c *Cyw4343w[HostT, CacheT]) Up() error {
+func (c *Cyw4343w[BusT, CacheT]) Up() error {
 	if err := c.setIoctlBuffer(staInterface, wlcUp, nil); err != nil {
 		return err
 	}
@@ -132,7 +132,7 @@ func (c *Cyw4343w[HostT, CacheT]) Up() error {
 }
 
 // Down sends WLC_DOWN to bring the radio down.
-func (c *Cyw4343w[HostT, CacheT]) Down() error {
+func (c *Cyw4343w[BusT, CacheT]) Down() error {
 	if !c.wlanUp {
 		return ErrNotUp
 	}
@@ -144,7 +144,7 @@ func (c *Cyw4343w[HostT, CacheT]) Down() error {
 }
 
 // readFirmwareCapabilities caches the firmware "cap" string.
-func (c *Cyw4343w[HostT, CacheT]) readFirmwareCapabilities() {
+func (c *Cyw4343w[BusT, CacheT]) readFirmwareCapabilities() {
 	resp, err := c.iovar(staInterface, IovarStrCap, false, nil, c.maxControlPayload())
 	if err != nil {
 		return
@@ -168,7 +168,7 @@ func (c *Cyw4343w[HostT, CacheT]) readFirmwareCapabilities() {
 
 // HasCapability reports whether the firmware advertises the named capability
 // (for example "sae", "ap", "sta", "wme").
-func (c *Cyw4343w[HostT, CacheT]) HasCapability(name string) bool {
+func (c *Cyw4343w[BusT, CacheT]) HasCapability(name string) bool {
 	if len(name) == 0 {
 		return false
 	}
@@ -199,7 +199,7 @@ func (c *Cyw4343w[HostT, CacheT]) HasCapability(name string) bool {
 }
 
 // Capabilities returns the raw firmware capability string.
-func (c *Cyw4343w[HostT, CacheT]) Capabilities() string {
+func (c *Cyw4343w[BusT, CacheT]) Capabilities() string {
 	return strings.TrimSpace(string(c.fwCapsBuf[:c.fwCapsLen]))
 }
 
@@ -213,11 +213,11 @@ func cString(b []byte) string {
 }
 
 // MACAddress returns the 6-byte hardware MAC address of the station interface.
-func (c *Cyw4343w[HostT, CacheT]) MACAddress() ([6]byte, error) {
+func (c *Cyw4343w[BusT, CacheT]) MACAddress() ([6]byte, error) {
 	return c.macAddress(staInterface)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) macAddress(iface uint32) ([6]byte, error) {
+func (c *Cyw4343w[BusT, CacheT]) macAddress(iface uint32) ([6]byte, error) {
 	var mac [6]byte
 	resp, err := c.iovar(iface, IovarStrCurEtheraddr, false, nil, len(IovarStrCurEtheraddr)+1+6)
 	if err != nil {
@@ -234,11 +234,11 @@ func (c *Cyw4343w[HostT, CacheT]) macAddress(iface uint32) ([6]byte, error) {
 
 // SetMACAddress overrides the station MAC address. It must be called while the
 // interface is not associated.
-func (c *Cyw4343w[HostT, CacheT]) SetMACAddress(mac [6]byte) error {
+func (c *Cyw4343w[BusT, CacheT]) SetMACAddress(mac [6]byte) error {
 	return c.setMACAddress(staInterface, mac)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setMACAddress(iface uint32, mac [6]byte) error {
+func (c *Cyw4343w[BusT, CacheT]) setMACAddress(iface uint32, mac [6]byte) error {
 	p, req, err := c.beginIovar(iface, IovarStrCurEtheraddr, true, 6, 0)
 	if err != nil {
 		return err
@@ -250,16 +250,16 @@ func (c *Cyw4343w[HostT, CacheT]) setMACAddress(iface uint32, mac [6]byte) error
 }
 
 // FirmwareVersion returns the WLAN firmware version string.
-func (c *Cyw4343w[HostT, CacheT]) FirmwareVersion() (string, error) {
+func (c *Cyw4343w[BusT, CacheT]) FirmwareVersion() (string, error) {
 	return c.stringIovar(IovarStrVersion)
 }
 
 // CLMVersion returns the version string of the loaded CLM blob.
-func (c *Cyw4343w[HostT, CacheT]) CLMVersion() (string, error) {
+func (c *Cyw4343w[BusT, CacheT]) CLMVersion() (string, error) {
 	return c.stringIovar(IovarStrClmver)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) stringIovar(name string) (string, error) {
+func (c *Cyw4343w[BusT, CacheT]) stringIovar(name string) (string, error) {
 	resp, err := c.iovar(staInterface, name, false, nil, min(256, c.maxControlPayload()))
 	if err != nil {
 		return "", err
@@ -271,7 +271,7 @@ func (c *Cyw4343w[HostT, CacheT]) stringIovar(name string) (string, error) {
 
 // SetCountry sets the regulatory country code. rev 0 lets the firmware pick
 // the revision configured in NVRAM.
-func (c *Cyw4343w[HostT, CacheT]) SetCountry(code string, rev int32) error {
+func (c *Cyw4343w[BusT, CacheT]) SetCountry(code string, rev int32) error {
 	if len(code) != 2 {
 		return ErrBadArgument
 	}
@@ -290,7 +290,7 @@ func (c *Cyw4343w[HostT, CacheT]) SetCountry(code string, rev int32) error {
 }
 
 // Country returns the current regulatory country code and revision.
-func (c *Cyw4343w[HostT, CacheT]) Country() (string, int32, error) {
+func (c *Cyw4343w[BusT, CacheT]) Country() (string, int32, error) {
 	resp, err := c.iovar(staInterface, IovarStrCountry, false, nil, len(IovarStrCountry)+1+12)
 	if err != nil {
 		return "", 0, err
@@ -306,7 +306,7 @@ func (c *Cyw4343w[HostT, CacheT]) Country() (string, int32, error) {
 }
 
 // JoinWPA2 connects to a WPA2-PSK (AES) protected network.
-func (c *Cyw4343w[HostT, CacheT]) JoinWPA2(ctx context.Context, ssid string, passphrase string) error {
+func (c *Cyw4343w[BusT, CacheT]) JoinWPA2(ctx context.Context, ssid string, passphrase string) error {
 	if len(ssid) > ssidLength {
 		return errSSIDTooLong
 	}
@@ -329,7 +329,7 @@ func (c *Cyw4343w[HostT, CacheT]) JoinWPA2(ctx context.Context, ssid string, pas
 // password for WPA3; it is ignored for open networks. Join returns once the
 // link is up and keyed, or fails when the attempt does not complete before the
 // context deadline (9 seconds when ctx has none).
-func (c *Cyw4343w[HostT, CacheT]) Join(ctx context.Context, ssid string, security Security, key []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) Join(ctx context.Context, ssid string, security Security, key []byte) error {
 	if len(ssid) == 0 || len(ssid) > ssidLength {
 		return ErrInvalidSSID
 	}
@@ -341,7 +341,7 @@ func (c *Cyw4343w[HostT, CacheT]) Join(ctx context.Context, ssid string, securit
 	return c.finishJoinSSID(ctx, ssid)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) finishJoinSSID(ctx context.Context, ssid string) error {
+func (c *Cyw4343w[BusT, CacheT]) finishJoinSSID(ctx context.Context, ssid string) error {
 	// wlc_ssid_t
 	s, req, err := c.beginIoctl(staInterface, wlcSetSsid, true, 4+ssidLength, 0)
 	if err != nil {
@@ -360,7 +360,7 @@ func (c *Cyw4343w[HostT, CacheT]) finishJoinSSID(ctx context.Context, ssid strin
 
 // JoinSpecific connects to the access point described by ap (typically a scan
 // result), pinning the BSSID and channel.
-func (c *Cyw4343w[HostT, CacheT]) JoinSpecific(ctx context.Context, ap ScanResult, key []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) JoinSpecific(ctx context.Context, ap ScanResult, key []byte) error {
 	if len(ap.SSID) == 0 || len(ap.SSID) > ssidLength {
 		return ErrInvalidSSID
 	}
@@ -443,11 +443,11 @@ func validateKey(security Security, key []byte) error {
 
 // prepareJoin configures security for a join on the station interface (port of
 // whd_wifi_prepare_join).
-func (c *Cyw4343w[HostT, CacheT]) prepareJoin(security Security, key []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) prepareJoin(security Security, key []byte) error {
 	return c.prepareJoinKey(security, key, "", false)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) prepareJoinKey(security Security, key []byte, strKey string, useStr bool) error {
+func (c *Cyw4343w[BusT, CacheT]) prepareJoinKey(security Security, key []byte, strKey string, useStr bool) error {
 	switch {
 	case security == SecurityUnknown:
 		return ErrUnsupportedSecurity
@@ -569,11 +569,11 @@ func (c *Cyw4343w[HostT, CacheT]) prepareJoinKey(security Security, key []byte, 
 	return c.enableEvents(staInterface, joinEvents[:]...)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setPassphrase(iface uint32, key []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) setPassphrase(iface uint32, key []byte) error {
 	return c.setPassphraseAny(iface, key, "", false)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setPassphraseAny(iface uint32, key []byte, strKey string, useStr bool) error {
+func (c *Cyw4343w[BusT, CacheT]) setPassphraseAny(iface uint32, key []byte, strKey string, useStr bool) error {
 	keyLen := len(key)
 	if useStr {
 		keyLen = len(strKey)
@@ -600,11 +600,11 @@ func (c *Cyw4343w[HostT, CacheT]) setPassphraseAny(iface uint32, key []byte, str
 	return c.execControlClose(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setSaePassword(iface uint32, key []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) setSaePassword(iface uint32, key []byte) error {
 	return c.setSaePasswordAny(iface, key, "", false)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setSaePasswordAny(iface uint32, key []byte, strKey string, useStr bool) error {
+func (c *Cyw4343w[BusT, CacheT]) setSaePasswordAny(iface uint32, key []byte, strKey string, useStr bool) error {
 	keyLen := len(key)
 	if useStr {
 		keyLen = len(strKey)
@@ -629,7 +629,7 @@ func (c *Cyw4343w[HostT, CacheT]) setSaePasswordAny(iface uint32, key []byte, st
 	return c.execControlClose(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) beginJoin() {
+func (c *Cyw4343w[BusT, CacheT]) beginJoin() {
 	c.stateMutex.Lock()
 	c.joinStatus[staInterface] = 0
 	c.joinAttemptDone = false
@@ -638,7 +638,7 @@ func (c *Cyw4343w[HostT, CacheT]) beginJoin() {
 }
 
 // endJoin clears the station state after a failed join.
-func (c *Cyw4343w[HostT, CacheT]) endJoin(ok bool) {
+func (c *Cyw4343w[BusT, CacheT]) endJoin(ok bool) {
 	if ok {
 		return
 	}
@@ -655,7 +655,7 @@ func (c *Cyw4343w[HostT, CacheT]) endJoin(ok bool) {
 	}
 }
 
-func (c *Cyw4343w[HostT, CacheT]) waitForJoin(ctx context.Context) error {
+func (c *Cyw4343w[BusT, CacheT]) waitForJoin(ctx context.Context) error {
 	deadline := time.Now().Add(defaultJoinTimeout)
 	if d, ok := ctx.Deadline(); ok {
 		deadline = d
@@ -715,7 +715,7 @@ func joinStatusError(status uint32) error {
 	}
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setJoinFlags(bss int, set, clear uint32) {
+func (c *Cyw4343w[BusT, CacheT]) setJoinFlags(bss int, set, clear uint32) {
 	c.stateMutex.Lock()
 	c.joinStatus[bss] = (c.joinStatus[bss] &^ clear) | set
 	c.stateMutex.Unlock()
@@ -723,7 +723,7 @@ func (c *Cyw4343w[HostT, CacheT]) setJoinFlags(bss int, set, clear uint32) {
 
 // handleEvent updates internal state from a firmware event before it is
 // dispatched to waiters.
-func (c *Cyw4343w[HostT, CacheT]) handleEvent(ev AsyncEvent) {
+func (c *Cyw4343w[BusT, CacheT]) handleEvent(ev AsyncEvent) {
 	switch ev.BssIdx {
 	case staInterface:
 		c.handleStaEvent(ev)
@@ -739,7 +739,7 @@ func (c *Cyw4343w[HostT, CacheT]) handleEvent(ev AsyncEvent) {
 // handleStaEvent is the port of whd_wifi_join_events_handler. It stays active
 // for as long as the station is joining or joined, so link loss and
 // re-association are tracked.
-func (c *Cyw4343w[HostT, CacheT]) handleStaEvent(ev AsyncEvent) {
+func (c *Cyw4343w[BusT, CacheT]) handleStaEvent(ev AsyncEvent) {
 	c.stateMutex.Lock()
 	if !c.staActive {
 		c.stateMutex.Unlock()
@@ -820,14 +820,14 @@ func (c *Cyw4343w[HostT, CacheT]) handleStaEvent(ev AsyncEvent) {
 // SetLinkCallback registers fn to be called whenever the station link goes up
 // (associated and keyed) or down. fn runs on the polling goroutine and must
 // not call back into the driver.
-func (c *Cyw4343w[HostT, CacheT]) SetLinkCallback(fn func(up bool)) {
+func (c *Cyw4343w[BusT, CacheT]) SetLinkCallback(fn func(up bool)) {
 	c.stateMutex.Lock()
 	c.linkCallback = fn
 	c.stateMutex.Unlock()
 }
 
 // LinkUp reports whether the station is associated and keyed.
-func (c *Cyw4343w[HostT, CacheT]) LinkUp() bool {
+func (c *Cyw4343w[BusT, CacheT]) LinkUp() bool {
 	c.stateMutex.Lock()
 	up := c.linkUp
 	c.stateMutex.Unlock()
@@ -836,7 +836,7 @@ func (c *Cyw4343w[HostT, CacheT]) LinkUp() bool {
 
 // IsReadyToTransceive returns nil when the station interface can pass data,
 // or an error describing the join state otherwise.
-func (c *Cyw4343w[HostT, CacheT]) IsReadyToTransceive() error {
+func (c *Cyw4343w[BusT, CacheT]) IsReadyToTransceive() error {
 	c.stateMutex.Lock()
 	active := c.staActive
 	status := c.joinStatus[staInterface]
@@ -848,7 +848,7 @@ func (c *Cyw4343w[HostT, CacheT]) IsReadyToTransceive() error {
 }
 
 // Leave disassociates the station from its access point.
-func (c *Cyw4343w[HostT, CacheT]) Leave() error {
+func (c *Cyw4343w[BusT, CacheT]) Leave() error {
 	err := c.setIoctlBuffer(staInterface, wlcDisassoc, nil)
 
 	c.stateMutex.Lock()
@@ -866,18 +866,18 @@ func (c *Cyw4343w[HostT, CacheT]) Leave() error {
 }
 
 // Disconnect is an alias for Leave.
-func (c *Cyw4343w[HostT, CacheT]) Disconnect() error {
+func (c *Cyw4343w[BusT, CacheT]) Disconnect() error {
 	return c.Leave()
 }
 
 // RSSI returns the received signal strength of the associated AP in dBm.
-func (c *Cyw4343w[HostT, CacheT]) RSSI() (int32, error) {
+func (c *Cyw4343w[BusT, CacheT]) RSSI() (int32, error) {
 	v, err := c.getIoctlU32(staInterface, wlcGetRssi)
 	return int32(v), err
 }
 
 // BSSID returns the BSSID of the associated access point.
-func (c *Cyw4343w[HostT, CacheT]) BSSID() ([6]byte, error) {
+func (c *Cyw4343w[BusT, CacheT]) BSSID() ([6]byte, error) {
 	var bssid [6]byte
 	if c.IsReadyToTransceive() == ErrNotConnected {
 		return bssid, ErrNotConnected
@@ -896,11 +896,11 @@ func (c *Cyw4343w[HostT, CacheT]) BSSID() ([6]byte, error) {
 }
 
 // Channel returns the current hardware channel of the station interface.
-func (c *Cyw4343w[HostT, CacheT]) Channel() (uint8, error) {
+func (c *Cyw4343w[BusT, CacheT]) Channel() (uint8, error) {
 	return c.channel(staInterface)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) channel(iface uint32) (uint8, error) {
+func (c *Cyw4343w[BusT, CacheT]) channel(iface uint32) (uint8, error) {
 	// channel_info_t: hw_channel, target_channel, scan_channel (int32 each).
 	resp, err := c.ioctl(iface, wlcGetChannel, false, nil, 12)
 	if err != nil {
@@ -916,12 +916,12 @@ func (c *Cyw4343w[HostT, CacheT]) channel(iface uint32) (uint8, error) {
 }
 
 // SetChannel sets the station channel.
-func (c *Cyw4343w[HostT, CacheT]) SetChannel(channel uint8) error {
+func (c *Cyw4343w[BusT, CacheT]) SetChannel(channel uint8) error {
 	return c.setIoctlU32(staInterface, wlcSetChannel, uint32(channel))
 }
 
 // Channels returns the channels valid in the current country.
-func (c *Cyw4343w[HostT, CacheT]) Channels() ([]uint8, error) {
+func (c *Cyw4343w[BusT, CacheT]) Channels() ([]uint8, error) {
 	// wl_uint32_list_t: count followed by the entries.
 	maxEntries := min(64, c.maxControlPayload()/4-1)
 	p, req, err := c.beginIoctl(staInterface, wlcGetValidChannels, false, 4, 4*(maxEntries+1))
@@ -949,14 +949,14 @@ func (c *Cyw4343w[HostT, CacheT]) Channels() ([]uint8, error) {
 }
 
 // ConnectedAP returns information about the associated access point.
-func (c *Cyw4343w[HostT, CacheT]) ConnectedAP() (ScanResult, error) {
+func (c *Cyw4343w[BusT, CacheT]) ConnectedAP() (ScanResult, error) {
 	if err := c.IsReadyToTransceive(); err != nil {
 		return ScanResult{}, err
 	}
 	return c.bssInfo(staInterface)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) bssInfo(iface uint32) (ScanResult, error) {
+func (c *Cyw4343w[BusT, CacheT]) bssInfo(iface uint32) (ScanResult, error) {
 	n := c.maxControlPayload() &^ 3
 	p, req, err := c.beginIoctl(iface, wlcGetBssInfo, false, 4, n)
 	if err != nil {

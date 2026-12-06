@@ -103,7 +103,7 @@ func dwellMs(d time.Duration) uint32 {
 // calling goroutine. Results may repeat when an AP is seen on more than one
 // channel or by both beacon and probe response. Scan returns when the scan
 // completes, ctx is done or the scan times out.
-func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, fn func(ScanResult)) error {
+func (c *Cyw4343w[BusT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, fn func(ScanResult)) error {
 	if !c.scanMutex.TryLock() {
 		return ErrScanInProgress
 	}
@@ -112,7 +112,7 @@ func (c *Cyw4343w[HostT, CacheT]) Scan(ctx context.Context, opts *ScanOptions, f
 	return err
 }
 
-func (c *Cyw4343w[HostT, CacheT]) scanLocked(ctx context.Context, opts *ScanOptions, fn func(ScanResult)) error {
+func (c *Cyw4343w[BusT, CacheT]) scanLocked(ctx context.Context, opts *ScanOptions, fn func(ScanResult)) error {
 	var o ScanOptions
 	if opts != nil {
 		o = *opts
@@ -223,7 +223,7 @@ func (c *Cyw4343w[HostT, CacheT]) scanLocked(ctx context.Context, opts *ScanOpti
 }
 
 // NextEventUntil is like NextEvent but also returns early when ctx is done.
-func (c *Cyw4343w[HostT, CacheT]) NextEventUntil(w *Waiter[AsyncEvent], deadline time.Time, ctx context.Context) (AsyncEvent, bool) {
+func (c *Cyw4343w[BusT, CacheT]) NextEventUntil(w *Waiter[AsyncEvent], deadline time.Time, ctx context.Context) (AsyncEvent, bool) {
 	for {
 		if ev, ok := c.events.Pop(w); ok {
 			return ev, true
@@ -240,7 +240,7 @@ func (c *Cyw4343w[HostT, CacheT]) NextEventUntil(w *Waiter[AsyncEvent], deadline
 
 // ScanNetworks performs a scan and returns one result per BSSID, keeping the
 // strongest signal seen for each.
-func (c *Cyw4343w[HostT, CacheT]) ScanNetworks(ctx context.Context, opts *ScanOptions) ([]ScanResult, error) {
+func (c *Cyw4343w[BusT, CacheT]) ScanNetworks(ctx context.Context, opts *ScanOptions) ([]ScanResult, error) {
 	var results []ScanResult
 	err := c.Scan(ctx, opts, func(r ScanResult) {
 		for i := range results {
@@ -258,7 +258,7 @@ func (c *Cyw4343w[HostT, CacheT]) ScanNetworks(ctx context.Context, opts *ScanOp
 
 // ScanWifiNetworks performs a scan and returns the unique, non-hidden SSIDs
 // found.
-func (c *Cyw4343w[HostT, CacheT]) ScanWifiNetworks() ([]string, error) {
+func (c *Cyw4343w[BusT, CacheT]) ScanWifiNetworks() ([]string, error) {
 	var networks []string
 	err := c.Scan(context.Background(), nil, func(r ScanResult) {
 		if r.SSID == "" {
@@ -275,7 +275,7 @@ func (c *Cyw4343w[HostT, CacheT]) ScanWifiNetworks() ([]string, error) {
 }
 
 // StopScan aborts a scan in progress.
-func (c *Cyw4343w[HostT, CacheT]) StopScan() error {
+func (c *Cyw4343w[BusT, CacheT]) StopScan() error {
 	p, req, err := c.beginIovar(staInterface, IovarStrEscan, true, escanParamsFixed, 0)
 	if err != nil {
 		return err

@@ -28,7 +28,7 @@ const (
 	EventFlagLinkUp = 0x01
 )
 
-func (c *Cyw4343w[HostT, CacheT]) processAsync(handle BufferHandle) error {
+func (c *Cyw4343w[BusT, CacheT]) processAsync(handle BufferHandle) error {
 	data := handle.Data
 
 	if len(data) < bcdHeaderLength {
@@ -102,7 +102,7 @@ func (c *Cyw4343w[HostT, CacheT]) processAsync(handle BufferHandle) error {
 
 // enableEvents adds events to the firmware event mask of bsscfg bss. Events
 // are only ever added: unwatched events are simply released on arrival.
-func (c *Cyw4343w[HostT, CacheT]) enableEvents(bss uint32, events ...uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) enableEvents(bss uint32, events ...uint32) error {
 	if bss >= maxInterface {
 		return ErrBadArgument
 	}
@@ -130,7 +130,7 @@ func (c *Cyw4343w[HostT, CacheT]) enableEvents(bss uint32, events ...uint32) err
 	return c.sendEventMask(bss, snapshot)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) enableEvent(bss uint32, e uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) enableEvent(bss uint32, e uint32) error {
 	if bss >= maxInterface {
 		return ErrBadArgument
 	}
@@ -155,7 +155,7 @@ func (c *Cyw4343w[HostT, CacheT]) enableEvent(bss uint32, e uint32) error {
 	return c.sendEventMask(bss, snapshot)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) sendEventMask(bss uint32, snapshot [eventMaskLength]byte) error {
+func (c *Cyw4343w[BusT, CacheT]) sendEventMask(bss uint32, snapshot [eventMaskLength]byte) error {
 	p, req, err := c.beginBsscfgIovar(bss, IovarStrEventMsgs, eventMaskLength)
 	if err != nil {
 		return err
@@ -176,11 +176,11 @@ func (c *Cyw4343w[HostT, CacheT]) sendEventMask(bss uint32, snapshot [eventMaskL
 // Watch subscribes to firmware events of the given types on the primary
 // interface and enables them in the firmware event mask. Every event popped
 // from the returned waiter must be closed. Call Unwatch when done.
-func (c *Cyw4343w[HostT, CacheT]) Watch(events ...uint32) (*Waiter[AsyncEvent], error) {
+func (c *Cyw4343w[BusT, CacheT]) Watch(events ...uint32) (*Waiter[AsyncEvent], error) {
 	return c.watch(staInterface, events...)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) watch(bss uint32, events ...uint32) (*Waiter[AsyncEvent], error) {
+func (c *Cyw4343w[BusT, CacheT]) watch(bss uint32, events ...uint32) (*Waiter[AsyncEvent], error) {
 	w := c.events.Watch(events...)
 	if w == nil {
 		return nil, ErrWatcherExhausted
@@ -192,7 +192,7 @@ func (c *Cyw4343w[HostT, CacheT]) watch(bss uint32, events ...uint32) (*Waiter[A
 	return w, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) watchOne(bss uint32, event uint32) (*Waiter[AsyncEvent], error) {
+func (c *Cyw4343w[BusT, CacheT]) watchOne(bss uint32, event uint32) (*Waiter[AsyncEvent], error) {
 	w := c.events.WatchOne(event)
 	if w == nil {
 		return nil, ErrWatcherExhausted
@@ -205,12 +205,12 @@ func (c *Cyw4343w[HostT, CacheT]) watchOne(bss uint32, event uint32) (*Waiter[As
 }
 
 // Unwatch removes a waiter created by Watch and releases queued events.
-func (c *Cyw4343w[HostT, CacheT]) Unwatch(w *Waiter[AsyncEvent]) {
+func (c *Cyw4343w[BusT, CacheT]) Unwatch(w *Waiter[AsyncEvent]) {
 	c.events.Unwatch(w)
 }
 
 // NextEvent waits for the next event on w, servicing the bus while waiting.
 // ok is false if the deadline passes first. A zero deadline waits forever.
-func (c *Cyw4343w[HostT, CacheT]) NextEvent(w *Waiter[AsyncEvent], deadline time.Time) (AsyncEvent, bool) {
+func (c *Cyw4343w[BusT, CacheT]) NextEvent(w *Waiter[AsyncEvent], deadline time.Time) (AsyncEvent, bool) {
 	return c.NextEventUntil(w, deadline, nil)
 }

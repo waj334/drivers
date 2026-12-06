@@ -77,7 +77,7 @@ var (
 	testRxMem   [4 * 256]byte
 	testCtrlMem [4 * 256]byte
 	testHost    fakeSDIOHost
-	testDrv     Cyw4343w[*fakeSDIOHost, cache.NoCache]
+	testDrv     Cyw4343w[*SDIOBus[*fakeSDIOHost], cache.NoCache]
 )
 
 func TestWifiDataAndEventHotPathZeroAlloc(t *testing.T) {
@@ -88,8 +88,12 @@ func TestWifiDataAndEventHotPathZeroAlloc(t *testing.T) {
 	host := &testHost
 	drv := &testDrv
 	var dummyImg [4]byte
-	if err := drv.Configure(Config[*fakeSDIOHost, cache.NoCache]{
-		Host:        host,
+	bus, err := NewSDIOBus(host, SDIOBusConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Configure(Config[*SDIOBus[*fakeSDIOHost], cache.NoCache]{
+		Bus:         bus,
 		Firmware:    dummyImg[:],
 		Nvram:       dummyImg[:],
 		Clm:         dummyImg[:],

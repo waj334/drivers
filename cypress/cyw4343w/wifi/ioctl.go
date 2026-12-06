@@ -48,7 +48,7 @@ type controlRequest struct {
 // that can hold an IOCTL header followed by payloadLen bytes. The returned buf
 // slice is rounded up to a multiple of 4 bytes; slot is the full pool slot to
 // return via c.controlPool.Put(slot).
-func (c *Cyw4343w[HostT, CacheT]) allocControlBuffer(payloadLen int) ([]byte, []byte, error) {
+func (c *Cyw4343w[BusT, CacheT]) allocControlBuffer(payloadLen int) ([]byte, []byte, error) {
 	totalLen := uintptr(roundUp(int(ioctlCommandHeaderLength)+payloadLen, 4))
 	if totalLen > c.controlPool.SlotSize() {
 		return nil, nil, ErrBadArgument
@@ -71,7 +71,7 @@ func (c *Cyw4343w[HostT, CacheT]) allocControlBuffer(payloadLen int) ([]byte, []
 // beginIoctl prepares an IOCTL in a zeroed controlPool slot and returns the
 // payload subslice for the caller to populate in place without allocating an
 // intermediate buffer.
-func (c *Cyw4343w[HostT, CacheT]) beginIoctl(iface uint32, cmd uint32, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
+func (c *Cyw4343w[BusT, CacheT]) beginIoctl(iface uint32, cmd uint32, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
 	n := max(payloadLen, bufLen)
 	buf, slot, err := c.allocControlBuffer(n)
 	if err != nil {
@@ -98,7 +98,7 @@ func (c *Cyw4343w[HostT, CacheT]) beginIoctl(iface uint32, cmd uint32, set bool,
 // beginIovar prepares an IOVAR in a zeroed controlPool slot, writes the NUL
 // terminated IOVAR name, and returns the payload subslice for the caller to
 // populate in place.
-func (c *Cyw4343w[HostT, CacheT]) beginIovar(iface uint32, name string, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
+func (c *Cyw4343w[BusT, CacheT]) beginIovar(iface uint32, name string, set bool, payloadLen int, bufLen int) ([]byte, controlRequest, error) {
 	nameLen := len(name) + 1
 	n := max(nameLen+payloadLen, bufLen)
 	buf, slot, err := c.allocControlBuffer(n)
@@ -133,7 +133,7 @@ func (c *Cyw4343w[HostT, CacheT]) beginIovar(iface uint32, name string, set bool
 // 0 with the target bsscfg index already written at offset 0 of the payload,
 // returning the subslice immediately following the 4-byte bsscfg index without
 // concatenating strings or allocating intermediate buffers.
-func (c *Cyw4343w[HostT, CacheT]) beginBsscfgIovar(bss uint32, name string, payloadLen int) ([]byte, controlRequest, error) {
+func (c *Cyw4343w[BusT, CacheT]) beginBsscfgIovar(bss uint32, name string, payloadLen int) ([]byte, controlRequest, error) {
 	nameLen := len(bsscfgPrefix) + len(name) + 1
 	totalPayload := 4 + payloadLen
 	buf, slot, err := c.allocControlBuffer(nameLen + totalPayload)
@@ -160,13 +160,13 @@ func (c *Cyw4343w[HostT, CacheT]) beginBsscfgIovar(bss uint32, name string, payl
 	}, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) execControl(req controlRequest) (BufferHandle, error) {
+func (c *Cyw4343w[BusT, CacheT]) execControl(req controlRequest) (BufferHandle, error) {
 	resp, err := c.sendIoctl(req.cmd)
 	c.controlPool.Put(req.slot)
 	return resp, err
 }
 
-func (c *Cyw4343w[HostT, CacheT]) execControlClose(req controlRequest) error {
+func (c *Cyw4343w[BusT, CacheT]) execControlClose(req controlRequest) error {
 	resp, err := c.sendIoctl(req.cmd)
 	c.controlPool.Put(req.slot)
 	resp.Close()
@@ -175,14 +175,14 @@ func (c *Cyw4343w[HostT, CacheT]) execControlClose(req controlRequest) error {
 
 // maxControlPayload returns the largest payload (IOVAR name included) that fits
 // in one control pool slot.
-func (c *Cyw4343w[HostT, CacheT]) maxControlPayload() int {
+func (c *Cyw4343w[BusT, CacheT]) maxControlPayload() int {
 	return int(c.controlPool.SlotSize()) - int(ioctlCommandHeaderLength)
 }
 
 // ioctl sends a single IOCTL to interface iface. payload is copied into a
 // DMA-safe control buffer. bufLen reserves room for a larger GET response; the
 // firmware never returns more bytes than the request length.
-func (c *Cyw4343w[HostT, CacheT]) ioctl(iface uint32, cmd uint32, set bool, payload []byte, bufLen int) (BufferHandle, error) {
+func (c *Cyw4343w[BusT, CacheT]) ioctl(iface uint32, cmd uint32, set bool, payload []byte, bufLen int) (BufferHandle, error) {
 	dst, req, err := c.beginIoctl(iface, cmd, set, len(payload), bufLen)
 	if err != nil {
 		return BufferHandle{}, err
@@ -193,7 +193,7 @@ func (c *Cyw4343w[HostT, CacheT]) ioctl(iface uint32, cmd uint32, set bool, payl
 
 // iovar sends a GET or SET IOVAR. The request carries name followed by payload;
 // bufLen reserves room for the response of a GET.
-func (c *Cyw4343w[HostT, CacheT]) iovar(iface uint32, name string, set bool, payload []byte, bufLen int) (BufferHandle, error) {
+func (c *Cyw4343w[BusT, CacheT]) iovar(iface uint32, name string, set bool, payload []byte, bufLen int) (BufferHandle, error) {
 	dst, req, err := c.beginIovar(iface, name, set, len(payload), bufLen)
 	if err != nil {
 		return BufferHandle{}, err
@@ -202,7 +202,7 @@ func (c *Cyw4343w[HostT, CacheT]) iovar(iface uint32, name string, set bool, pay
 	return c.execControl(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setIoctlU32(iface uint32, cmd uint32, value uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) setIoctlU32(iface uint32, cmd uint32, value uint32) error {
 	p, req, err := c.beginIoctl(iface, cmd, true, 4, 0)
 	if err != nil {
 		return err
@@ -211,7 +211,7 @@ func (c *Cyw4343w[HostT, CacheT]) setIoctlU32(iface uint32, cmd uint32, value ui
 	return c.execControlClose(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) getIoctlU32(iface uint32, cmd uint32) (uint32, error) {
+func (c *Cyw4343w[BusT, CacheT]) getIoctlU32(iface uint32, cmd uint32) (uint32, error) {
 	resp, err := c.ioctl(iface, cmd, false, nil, 4)
 	if err != nil {
 		return 0, err
@@ -225,7 +225,7 @@ func (c *Cyw4343w[HostT, CacheT]) getIoctlU32(iface uint32, cmd uint32) (uint32,
 	return v, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setIoctlBuffer(iface uint32, cmd uint32, data []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) setIoctlBuffer(iface uint32, cmd uint32, data []byte) error {
 	resp, err := c.ioctl(iface, cmd, true, data, 0)
 	resp.Close()
 	return err
@@ -233,7 +233,7 @@ func (c *Cyw4343w[HostT, CacheT]) setIoctlBuffer(iface uint32, cmd uint32, data 
 
 // getIoctlBuffer performs a GET IOCTL with inout as the request payload and
 // copies the response back into inout. It returns the number of bytes copied.
-func (c *Cyw4343w[HostT, CacheT]) getIoctlBuffer(iface uint32, cmd uint32, inout []byte) (int, error) {
+func (c *Cyw4343w[BusT, CacheT]) getIoctlBuffer(iface uint32, cmd uint32, inout []byte) (int, error) {
 	resp, err := c.ioctl(iface, cmd, false, inout, len(inout))
 	if err != nil {
 		return 0, err
@@ -243,7 +243,7 @@ func (c *Cyw4343w[HostT, CacheT]) getIoctlBuffer(iface uint32, cmd uint32, inout
 	return n, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setIovarU32(iface uint32, name string, value uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) setIovarU32(iface uint32, name string, value uint32) error {
 	p, req, err := c.beginIovar(iface, name, true, 4, 0)
 	if err != nil {
 		return err
@@ -252,7 +252,7 @@ func (c *Cyw4343w[HostT, CacheT]) setIovarU32(iface uint32, name string, value u
 	return c.execControlClose(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) getIovarU32(iface uint32, name string) (uint32, error) {
+func (c *Cyw4343w[BusT, CacheT]) getIovarU32(iface uint32, name string) (uint32, error) {
 	resp, err := c.iovar(iface, name, false, nil, len(name)+1+4)
 	if err != nil {
 		return 0, err
@@ -266,7 +266,7 @@ func (c *Cyw4343w[HostT, CacheT]) getIovarU32(iface uint32, name string) (uint32
 	return v, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setIovarBuffer(iface uint32, name string, data []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) setIovarBuffer(iface uint32, name string, data []byte) error {
 	resp, err := c.iovar(iface, name, true, data, 0)
 	resp.Close()
 	return err
@@ -274,7 +274,7 @@ func (c *Cyw4343w[HostT, CacheT]) setIovarBuffer(iface uint32, name string, data
 
 // setBsscfgIovarU32 sets a "bsscfg:" prefixed IOVAR whose payload is the
 // bsscfg index followed by a 32-bit value.
-func (c *Cyw4343w[HostT, CacheT]) setBsscfgIovarU32(bss uint32, name string, value uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) setBsscfgIovarU32(bss uint32, name string, value uint32) error {
 	p, req, err := c.beginBsscfgIovar(bss, name, 4)
 	if err != nil {
 		return err
@@ -283,7 +283,7 @@ func (c *Cyw4343w[HostT, CacheT]) setBsscfgIovarU32(bss uint32, name string, val
 	return c.execControlClose(req)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, error) {
+func (c *Cyw4343w[BusT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, error) {
 	if len(cmd.data) < int(ioctlCommandHeaderLength) {
 		return BufferHandle{}, errInvalidCommand
 	}
@@ -337,7 +337,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 	c.txSeq++
 
 	c.controlPool.PrepareTx(cmd.data)
-	err := c.write(ioTransfer(cmd.data))
+	err := c.bus.writeBytes(wlanFunction, 0, cmd.data)
 	if err != nil {
 		c.disarmIoctl()
 		c.iovarMutex.Unlock()
@@ -383,7 +383,7 @@ func (c *Cyw4343w[HostT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle,
 
 // disarmIoctl stops waiting for the in-flight IOCTL response and releases one
 // that may have raced in.
-func (c *Cyw4343w[HostT, CacheT]) disarmIoctl() {
+func (c *Cyw4343w[BusT, CacheT]) disarmIoctl() {
 	c.ioctlRespMutex.Lock()
 	atomic.StoreUint32(&c.ioctlWaitId, 0)
 	c.ioctlResp.Close()
@@ -392,7 +392,7 @@ func (c *Cyw4343w[HostT, CacheT]) disarmIoctl() {
 	c.ioctlRespMutex.Unlock()
 }
 
-func (c *Cyw4343w[HostT, CacheT]) processIoctl(handle BufferHandle) error {
+func (c *Cyw4343w[BusT, CacheT]) processIoctl(handle BufferHandle) error {
 	if len(handle.Data) < int(ioctlHeaderLength) {
 		handle.Close()
 		return nil
@@ -418,7 +418,7 @@ func (c *Cyw4343w[HostT, CacheT]) processIoctl(handle BufferHandle) error {
 // service drives the bus once when no other goroutine is currently polling it,
 // otherwise it yields briefly. Every wait loop in the driver uses this so the
 // driver works both with and without a dedicated polling goroutine.
-func (c *Cyw4343w[HostT, CacheT]) service() {
+func (c *Cyw4343w[BusT, CacheT]) service() {
 	if c.mutex.TryLock() {
 		_ = c.poll()
 		c.mutex.Unlock()
@@ -427,24 +427,24 @@ func (c *Cyw4343w[HostT, CacheT]) service() {
 }
 
 // SetIoctlValue sends a SET IOCTL with a 32-bit value on the primary interface.
-func (c *Cyw4343w[HostT, CacheT]) SetIoctlValue(cmd uint32, value uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) SetIoctlValue(cmd uint32, value uint32) error {
 	return c.setIoctlU32(0, cmd, value)
 }
 
 // GetIoctlValue sends a GET IOCTL on the primary interface and returns the
 // 32-bit result.
-func (c *Cyw4343w[HostT, CacheT]) GetIoctlValue(cmd uint32) (uint32, error) {
+func (c *Cyw4343w[BusT, CacheT]) GetIoctlValue(cmd uint32) (uint32, error) {
 	return c.getIoctlU32(0, cmd)
 }
 
 // SetIoctlBuffer sends a SET IOCTL with an arbitrary payload on the primary
 // interface.
-func (c *Cyw4343w[HostT, CacheT]) SetIoctlBuffer(cmd uint32, data []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) SetIoctlBuffer(cmd uint32, data []byte) error {
 	return c.setIoctlBuffer(0, cmd, data)
 }
 
 // GetIoctlBuffer sends a GET IOCTL on the primary interface using inout as the
 // request payload and overwrites it with the response.
-func (c *Cyw4343w[HostT, CacheT]) GetIoctlBuffer(cmd uint32, inout []byte) (int, error) {
+func (c *Cyw4343w[BusT, CacheT]) GetIoctlBuffer(cmd uint32, inout []byte) (int, error) {
 	return c.getIoctlBuffer(0, cmd, inout)
 }

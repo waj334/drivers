@@ -25,14 +25,14 @@ const (
 )
 
 // EnablePowerSave enables legacy (PM1) power save on the station interface.
-func (c *Cyw4343w[HostT, CacheT]) EnablePowerSave() error {
+func (c *Cyw4343w[BusT, CacheT]) EnablePowerSave() error {
 	return c.setIoctlU32(staInterface, wlcSetPm, uint32(PowerSaveLegacy))
 }
 
 // EnablePowerSaveWithThroughput enables PM2 power save. The radio stays awake
 // while there is traffic and returns to sleep returnToSleep (10 ms to 2 s, in
 // 10 ms steps) after the last packet.
-func (c *Cyw4343w[HostT, CacheT]) EnablePowerSaveWithThroughput(returnToSleep time.Duration) error {
+func (c *Cyw4343w[BusT, CacheT]) EnablePowerSaveWithThroughput(returnToSleep time.Duration) error {
 	if returnToSleep < pm2SleepRetMin || returnToSleep > pm2SleepRetMax {
 		return ErrBadArgument
 	}
@@ -46,12 +46,12 @@ func (c *Cyw4343w[HostT, CacheT]) EnablePowerSaveWithThroughput(returnToSleep ti
 }
 
 // DisablePowerSave turns power save off.
-func (c *Cyw4343w[HostT, CacheT]) DisablePowerSave() error {
+func (c *Cyw4343w[BusT, CacheT]) DisablePowerSave() error {
 	return c.setIoctlU32(staInterface, wlcSetPm, uint32(PowerSaveOff))
 }
 
 // PowerSave returns the current power save mode.
-func (c *Cyw4343w[HostT, CacheT]) PowerSave() (PowerSaveMode, error) {
+func (c *Cyw4343w[BusT, CacheT]) PowerSave() (PowerSaveMode, error) {
 	v, err := c.getIoctlU32(staInterface, wlcGetPm)
 	return PowerSaveMode(v), err
 }
@@ -76,7 +76,7 @@ type ListenInterval struct {
 // SetListenInterval sets how often the station wakes for beacons while in
 // power save. The value advertised to the AP takes effect on the next
 // association.
-func (c *Cyw4343w[HostT, CacheT]) SetListenInterval(interval uint8, unit ListenIntervalUnit) error {
+func (c *Cyw4343w[BusT, CacheT]) SetListenInterval(interval uint8, unit ListenIntervalUnit) error {
 	var dtim uint8
 	switch unit {
 	case ListenIntervalDTIM:
@@ -97,7 +97,7 @@ func (c *Cyw4343w[HostT, CacheT]) SetListenInterval(interval uint8, unit ListenI
 }
 
 // GetListenInterval returns the current listen interval configuration.
-func (c *Cyw4343w[HostT, CacheT]) GetListenInterval() (ListenInterval, error) {
+func (c *Cyw4343w[BusT, CacheT]) GetListenInterval() (ListenInterval, error) {
 	var li ListenInterval
 
 	v, err := c.getIovarU32(staInterface, IovarStrListenIntervalBeacon)
@@ -123,7 +123,7 @@ func isMulticast(mac [6]byte) bool {
 }
 
 // multicastList reads the firmware multicast filter list.
-func (c *Cyw4343w[HostT, CacheT]) multicastList() ([maxMulticastEntries][6]byte, int, error) {
+func (c *Cyw4343w[BusT, CacheT]) multicastList() ([maxMulticastEntries][6]byte, int, error) {
 	var list [maxMulticastEntries][6]byte
 	const listLen = 4 + maxMulticastEntries*6
 	resp, err := c.iovar(staInterface, IovarStrMcastList, false, nil, len(IovarStrMcastList)+1+listLen)
@@ -146,7 +146,7 @@ func (c *Cyw4343w[HostT, CacheT]) multicastList() ([maxMulticastEntries][6]byte,
 	return list, n, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setMulticastList(list [maxMulticastEntries][6]byte, n int) error {
+func (c *Cyw4343w[BusT, CacheT]) setMulticastList(list [maxMulticastEntries][6]byte, n int) error {
 	b, req, err := c.beginIovar(staInterface, IovarStrMcastList, true, 4+6*n, 0)
 	if err != nil {
 		return err
@@ -162,7 +162,7 @@ func (c *Cyw4343w[HostT, CacheT]) setMulticastList(list [maxMulticastEntries][6]
 
 // RegisterMulticastAddress adds mac to the multicast filter so frames sent to
 // it are delivered (needed for IPv6, mDNS and similar).
-func (c *Cyw4343w[HostT, CacheT]) RegisterMulticastAddress(mac [6]byte) error {
+func (c *Cyw4343w[BusT, CacheT]) RegisterMulticastAddress(mac [6]byte) error {
 	if !isMulticast(mac) {
 		return ErrNotMulticast
 	}
@@ -191,7 +191,7 @@ func (c *Cyw4343w[HostT, CacheT]) RegisterMulticastAddress(mac [6]byte) error {
 }
 
 // UnregisterMulticastAddress removes mac from the multicast filter.
-func (c *Cyw4343w[HostT, CacheT]) UnregisterMulticastAddress(mac [6]byte) error {
+func (c *Cyw4343w[BusT, CacheT]) UnregisterMulticastAddress(mac [6]byte) error {
 	if !isMulticast(mac) {
 		return ErrNotMulticast
 	}
@@ -219,7 +219,7 @@ func (c *Cyw4343w[HostT, CacheT]) UnregisterMulticastAddress(mac [6]byte) error 
 
 // SetAllMulticast makes the firmware deliver all multicast frames when enable
 // is true, bypassing the multicast filter list.
-func (c *Cyw4343w[HostT, CacheT]) SetAllMulticast(enable bool) error {
+func (c *Cyw4343w[BusT, CacheT]) SetAllMulticast(enable bool) error {
 	v := uint32(0)
 	if enable {
 		v = 1

@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"net"
 	"time"
-
-	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
 const (
@@ -49,24 +47,24 @@ type APConfig struct {
 // AccessPoint controls the soft AP running on the secondary interface. It
 // implements net.NetDevice so it can be registered with the network stack
 // alongside the station interface.
-type AccessPoint[HostT sdio.Host, CacheT cache.CacheOps] struct {
-	c   *Cyw4343w[HostT, CacheT]
+type AccessPoint[BusT Bus, CacheT cache.CacheOps] struct {
+	c   *Cyw4343w[BusT, CacheT]
 	mac [6]byte
 }
 
 // AP returns the soft AP interface.
-func (c *Cyw4343w[HostT, CacheT]) AP() *AccessPoint[HostT, CacheT] {
+func (c *Cyw4343w[BusT, CacheT]) AP() *AccessPoint[BusT, CacheT] {
 	return &c.ap
 }
 
 // SendEthernet transmits a raw Ethernet frame on the AP interface.
-func (a *AccessPoint[HostT, CacheT]) SendEthernet(frame []byte) error {
+func (a *AccessPoint[BusT, CacheT]) SendEthernet(frame []byte) error {
 	return a.c.sendEthernet(apInterface, frame)
 }
 
 // MACAddress returns the AP interface MAC address. It is valid once the AP has
 // been started.
-func (a *AccessPoint[HostT, CacheT]) MACAddress() ([6]byte, error) {
+func (a *AccessPoint[BusT, CacheT]) MACAddress() ([6]byte, error) {
 	if a.mac == ([6]byte{}) {
 		mac, err := a.c.MACAddress()
 		if err != nil {
@@ -79,21 +77,21 @@ func (a *AccessPoint[HostT, CacheT]) MACAddress() ([6]byte, error) {
 
 // SetRxCallback registers the receive callback for frames arriving on the AP
 // interface. The same rules as Cyw4343w.SetRxCallback apply.
-func (a *AccessPoint[HostT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
+func (a *AccessPoint[BusT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
 	a.c.ifaces[apInterface].rxCallback = fn
 }
 
 // SetClientCallback registers fn to be called when a client associates
 // (joined true) or leaves. fn runs on the polling goroutine and must not call
 // back into the driver.
-func (a *AccessPoint[HostT, CacheT]) SetClientCallback(fn func(mac [6]byte, joined bool)) {
+func (a *AccessPoint[BusT, CacheT]) SetClientCallback(fn func(mac [6]byte, joined bool)) {
 	a.c.stateMutex.Lock()
 	a.c.clientCallback = fn
 	a.c.stateMutex.Unlock()
 }
 
 // IsUp reports whether the AP is running.
-func (a *AccessPoint[HostT, CacheT]) IsUp() bool {
+func (a *AccessPoint[BusT, CacheT]) IsUp() bool {
 	a.c.stateMutex.Lock()
 	up := a.c.apUp
 	a.c.stateMutex.Unlock()
@@ -106,7 +104,7 @@ func apMACFromSTA(mac [6]byte) [6]byte {
 }
 
 // bssState queries whether bsscfg bss exists and is up.
-func (c *Cyw4343w[HostT, CacheT]) bssState(bss uint32) (uint32, error) {
+func (c *Cyw4343w[BusT, CacheT]) bssState(bss uint32) (uint32, error) {
 	p, req, err := c.beginIovar(staInterface, IovarStrBss, false, 4, len(IovarStrBss)+1+4)
 	if err != nil {
 		return 0, err
@@ -125,7 +123,7 @@ func (c *Cyw4343w[HostT, CacheT]) bssState(bss uint32) (uint32, error) {
 	return v, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) armApWait() {
+func (c *Cyw4343w[BusT, CacheT]) armApWait() {
 	c.stateMutex.Lock()
 	c.apWaiting = true
 	c.apSignal = false
@@ -133,7 +131,7 @@ func (c *Cyw4343w[HostT, CacheT]) armApWait() {
 }
 
 // waitApSignal waits for a WLC_E_LINK or WLC_E_IF event on the AP interface.
-func (c *Cyw4343w[HostT, CacheT]) waitApSignal(timeout time.Duration) bool {
+func (c *Cyw4343w[BusT, CacheT]) waitApSignal(timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
 		c.stateMutex.Lock()
@@ -152,7 +150,7 @@ func (c *Cyw4343w[HostT, CacheT]) waitApSignal(timeout time.Duration) bool {
 // Start configures and starts the soft AP (port of whd_wifi_init_ap followed by
 // whd_wifi_start_ap for the secondary interface). Start must be called after
 // Cyw4343w.Start with APSTA enabled.
-func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
+func (a *AccessPoint[BusT, CacheT]) Start(cfg APConfig) error {
 	c := a.c
 
 	if !c.wlanUp {
@@ -329,7 +327,7 @@ func (a *AccessPoint[HostT, CacheT]) Start(cfg APConfig) error {
 }
 
 // Stop brings the soft AP down.
-func (a *AccessPoint[HostT, CacheT]) Stop() error {
+func (a *AccessPoint[BusT, CacheT]) Stop() error {
 	c := a.c
 
 	state, err := c.bssState(apInterface)
@@ -372,17 +370,17 @@ func (a *AccessPoint[HostT, CacheT]) Stop() error {
 }
 
 // MaxAssoc returns the maximum number of clients the AP accepts.
-func (a *AccessPoint[HostT, CacheT]) MaxAssoc() (uint32, error) {
+func (a *AccessPoint[BusT, CacheT]) MaxAssoc() (uint32, error) {
 	return a.c.getIovarU32(apInterface, IovarStrMaxAssoc)
 }
 
 // SetMaxAssoc limits the number of clients the AP accepts.
-func (a *AccessPoint[HostT, CacheT]) SetMaxAssoc(n uint32) error {
+func (a *AccessPoint[BusT, CacheT]) SetMaxAssoc(n uint32) error {
 	return a.c.setIovarU32(apInterface, IovarStrMaxAssoc, n)
 }
 
 // Clients returns the MAC addresses of the associated clients.
-func (a *AccessPoint[HostT, CacheT]) Clients() ([][6]byte, error) {
+func (a *AccessPoint[BusT, CacheT]) Clients() ([][6]byte, error) {
 	c := a.c
 	if !a.IsUp() {
 		return nil, nil
@@ -423,7 +421,7 @@ func (a *AccessPoint[HostT, CacheT]) Clients() ([][6]byte, error) {
 }
 
 // Deauth disconnects the client mac with the given 802.11 reason code.
-func (a *AccessPoint[HostT, CacheT]) Deauth(mac [6]byte, reason uint16) error {
+func (a *AccessPoint[BusT, CacheT]) Deauth(mac [6]byte, reason uint16) error {
 	// scb_val_t: val, ea
 	b, req, err := a.c.beginIoctl(apInterface, wlcScbDeauthenticateForReason, true, 12, 0)
 	if err != nil {
@@ -437,7 +435,7 @@ func (a *AccessPoint[HostT, CacheT]) Deauth(mac [6]byte, reason uint16) error {
 }
 
 // DeauthAll disconnects every associated client.
-func (a *AccessPoint[HostT, CacheT]) DeauthAll(reason uint16) error {
+func (a *AccessPoint[BusT, CacheT]) DeauthAll(reason uint16) error {
 	clients, err := a.Clients()
 	if err != nil {
 		return err
@@ -451,7 +449,7 @@ func (a *AccessPoint[HostT, CacheT]) DeauthAll(reason uint16) error {
 }
 
 // ClientRSSI returns the signal strength of an associated client in dBm.
-func (a *AccessPoint[HostT, CacheT]) ClientRSSI(mac [6]byte) (int32, error) {
+func (a *AccessPoint[BusT, CacheT]) ClientRSSI(mac [6]byte) (int32, error) {
 	// client_rssi_t: rssi, mac
 	b, req, err := a.c.beginIoctl(apInterface, wlcGetRssi, false, 12, 12)
 	if err != nil {
@@ -474,18 +472,18 @@ func (a *AccessPoint[HostT, CacheT]) ClientRSSI(mac [6]byte) (int32, error) {
 }
 
 // SetBeaconInterval sets the beacon period in time units (1.024 ms).
-func (a *AccessPoint[HostT, CacheT]) SetBeaconInterval(interval uint16) error {
+func (a *AccessPoint[BusT, CacheT]) SetBeaconInterval(interval uint16) error {
 	return a.c.setIoctlU32(apInterface, wlcSetBcnprd, uint32(interval))
 }
 
 // SetDTIMInterval sets the DTIM period in beacons.
-func (a *AccessPoint[HostT, CacheT]) SetDTIMInterval(interval uint16) error {
+func (a *AccessPoint[BusT, CacheT]) SetDTIMInterval(interval uint16) error {
 	return a.c.setIoctlU32(apInterface, wlcSetDtimprd, uint32(interval))
 }
 
 // SetChannel moves the running AP to channel using a channel switch
 // announcement.
-func (a *AccessPoint[HostT, CacheT]) SetChannel(channel uint8) error {
+func (a *AccessPoint[BusT, CacheT]) SetChannel(channel uint8) error {
 	if channel == 0 || channel > 14 {
 		return ErrBadArgument
 	}
@@ -501,13 +499,13 @@ func (a *AccessPoint[HostT, CacheT]) SetChannel(channel uint8) error {
 }
 
 // Channel returns the AP's current channel.
-func (a *AccessPoint[HostT, CacheT]) Channel() (uint8, error) {
+func (a *AccessPoint[BusT, CacheT]) Channel() (uint8, error) {
 	return a.c.channel(apInterface)
 }
 
 // handleApEvent tracks AP interface state (port of whd_handle_apsta_event) and
 // client association.
-func (c *Cyw4343w[HostT, CacheT]) handleApEvent(ev AsyncEvent) {
+func (c *Cyw4343w[BusT, CacheT]) handleApEvent(ev AsyncEvent) {
 	c.stateMutex.Lock()
 	switch ev.Type {
 	case wlcEIf, wlcELink:

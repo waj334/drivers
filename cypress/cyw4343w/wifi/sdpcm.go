@@ -32,7 +32,7 @@ type sdpcmSwHeaderType struct {
 
 // updateCredit consumes the SDPCM software header of a received frame. data
 // must hold at least the 12-byte SDPCM header (frame tag included).
-func (c *Cyw4343w[HostT, CacheT]) updateCredit(data []byte) {
+func (c *Cyw4343w[BusT, CacheT]) updateCredit(data []byte) {
 	if len(data) < int(sdpcmHeaderLength) {
 		return
 	}
@@ -59,14 +59,14 @@ func (c *Cyw4343w[HostT, CacheT]) updateCredit(data []byte) {
 // hasCredit reports whether the firmware has granted at least one more TX
 // sequence number. A window with the top bit set means the sequence number has
 // run past the credit limit.
-func (c *Cyw4343w[HostT, CacheT]) hasCredit() bool {
+func (c *Cyw4343w[BusT, CacheT]) hasCredit() bool {
 	window := c.txMax - c.txSeq
 	return window != 0 && window&0x80 == 0
 }
 
 // waitForCredits waits until a TX credit is available, servicing the bus while
 // waiting so credit updates are received.
-func (c *Cyw4343w[HostT, CacheT]) waitForCredits() error {
+func (c *Cyw4343w[BusT, CacheT]) waitForCredits() error {
 	if c.hasCredit() {
 		return nil
 	}
@@ -89,7 +89,7 @@ func (c *Cyw4343w[HostT, CacheT]) waitForCredits() error {
 }
 
 // waitForFlowControl waits until the firmware lifts data flow control.
-func (c *Cyw4343w[HostT, CacheT]) waitForFlowControl() error {
+func (c *Cyw4343w[BusT, CacheT]) waitForFlowControl() error {
 	if c.flowControl == 0 {
 		return nil
 	}
@@ -104,7 +104,7 @@ func (c *Cyw4343w[HostT, CacheT]) waitForFlowControl() error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) processRxPacket(handle BufferHandle) error {
+func (c *Cyw4343w[BusT, CacheT]) processRxPacket(handle BufferHandle) error {
 	if len(handle.Data) < int(sdpcmHeaderLength) {
 		handle.Close()
 		return hal.ErrInvalidBuffer

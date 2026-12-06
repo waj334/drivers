@@ -1,6 +1,7 @@
-// Package wifi drives the WLAN core of the Cypress/Infineon CYW4343W combo
-// chip over SDIO: firmware bring-up, station and soft AP operation, scanning,
-// power save, and an Ethernet data path that implements net.NetDevice.
+// Package wifi drives the WLAN core of the Cypress/Infineon CYW4343W and
+// CYW43439 combo chips over SDIO (SDIOBus) or gSPI (SPIBus): firmware
+// bring-up, station and soft AP operation, scanning, power save, and an
+// Ethernet data path that implements net.NetDevice.
 //
 // The Bluetooth core is handled by the sibling bluetooth package.
 package wifi
@@ -13,10 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
-
-	"pkg.si-go.dev/chip/core/hal"
-	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
 type busFunctionType uint8
@@ -36,32 +33,21 @@ const (
 	blockSize = 64
 )
 
-type Config[HostT sdio.Host, CacheT cache.CacheOps] struct {
-	Host     HostT
+type Config[BusT Bus, CacheT cache.CacheOps] struct {
+	// Bus is the transport to the chip: NewSDIOBus or NewSPIBus.
+	Bus      BusT
 	Firmware []byte
 	Nvram    []byte
 	Clm      []byte
 	Debug    bool
-
-	// HostWakeOOB enables the chip's out-of-band interrupt: WL_HOST_WAKE
-	// (the chip's GPIO0) is driven high while the chip has an interrupt
-	// pending for the host. Leave it false to rely on polling only.
-	HostWakeOOB bool
-
-	// TransferBuffer, if set, replaces the driver's static buffer for
-	// staging 2..63 byte CMD53 transfers and tail blocks. It must hold at
-	// least 64 bytes, be 32-byte aligned and lie in memory the host's DMA can
-	// reach. Set it when .bss is not DMA-reachable, as on the STM32H747
-	// Cortex-M4, whose RAM is D2 SRAM that SDMMC1 cannot access.
-	TransferBuffer []byte
 
 	TxPool      *pool.FixedPool[CacheT]
 	RxPool      *pool.FixedPool[CacheT]
 	ControlPool *pool.FixedPool[CacheT]
 }
 
-type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
-	host   HostT
+type Cyw4343w[BusT Bus, CacheT cache.CacheOps] struct {
+	bus    BusT
 	events Dispatcher[AsyncEvent]
 
 	requestIdCounter                  uint32
@@ -90,7 +76,7 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 	ifaces [maxInterface]struct {
 		rxCallback func(frame net.RxFrame)
 	}
-	ap AccessPoint[HostT, CacheT]
+	ap AccessPoint[BusT, CacheT]
 
 	// Pending IOCTL response.
 	ioctlWaitId    uint32
@@ -122,12 +108,6 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 
 	debug bool
 
-	hostWakeOOB bool
-
-	// smallBuf stages short CMD53 transfers: Config.TransferBuffer or
-	// smallTransferBuf. Access is serialized by transferMutex.
-	smallBuf []byte
-
 	mutex          sync.Mutex // Serializes bus polling and bring-up.
 	iovarMutex     sync.Mutex // Serializes F2 transmissions (IOCTLs and data).
 	ioctlRespMutex sync.Mutex
@@ -140,9 +120,9 @@ type Cyw4343w[HostT sdio.Host, CacheT cache.CacheOps] struct {
 // eventMaskLength is WL_EVENTING_MASK_LEN (events 0-127).
 const eventMaskLength = 16
 
-func New[Host sdio.Host, CacheT cache.CacheOps]() *Cyw4343w[Host, CacheT] {
+func New[BusT Bus, CacheT cache.CacheOps]() *Cyw4343w[BusT, CacheT] {
 	// Create an instance of the driver.
-	c := &Cyw4343w[Host, CacheT]{
+	c := &Cyw4343w[BusT, CacheT]{
 		requestIdCounter: 1,
 		txSeq:            1,
 	}
@@ -151,7 +131,7 @@ func New[Host sdio.Host, CacheT cache.CacheOps]() *Cyw4343w[Host, CacheT] {
 	return c
 }
 
-func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error {
+func (c *Cyw4343w[BusT, CacheT]) Configure(config Config[BusT, CacheT]) error {
 	c.mutex.Lock()
 
 	if len(config.Firmware) == 0 {
@@ -174,21 +154,11 @@ func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error 
 		return ErrBadArgument
 	}
 
-	c.host = config.Host
+	c.bus = config.Bus
 	c.firmware = config.Firmware
 	c.nvram = config.Nvram
 	c.clm = config.Clm
 	c.debug = config.Debug
-	c.hostWakeOOB = config.HostWakeOOB
-
-	c.smallBuf = smallTransferBuf[:]
-	if config.TransferBuffer != nil {
-		if len(config.TransferBuffer) < blockSize || uintptr(unsafe.Pointer(&config.TransferBuffer[0]))%32 != 0 {
-			c.mutex.Unlock()
-			return hal.ErrInvalidBuffer
-		}
-		c.smallBuf = config.TransferBuffer[:blockSize]
-	}
 
 	c.txPool = config.TxPool
 	c.rxPool = config.RxPool
@@ -206,7 +176,7 @@ func (c *Cyw4343w[HostT, CacheT]) Configure(config Config[HostT, CacheT]) error 
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) Initialize() error {
+func (c *Cyw4343w[BusT, CacheT]) Initialize() error {
 	c.mutex.Lock()
 
 	// Initialize the backplane.
@@ -220,221 +190,31 @@ func (c *Cyw4343w[HostT, CacheT]) Initialize() error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) InitializeCard() error {
-	c.mutex.Lock()
-
-	var resp sdio.Response
-	var err error
-	ready := false
-
-	// Send CMD52 to reset the I/O portion of the card
-	_, _ = c.host.SendCommand(sdio.Command{
-		Class: sdio.CMD52,
-		Argument: sdio.CMD52Args{
-			Address:   0x06,
-			Function:  0,
-			ReadWrite: sdio.Write,
-			Data:      0x08,
-		}.Value(),
-	})
-
-	// Send CMD0 to reset the card
-	_, err = c.host.SendCommand(sdio.Command{
-		Class: sdio.CMD0,
-	})
-
-	if err != nil {
-		c.mutex.Unlock()
+func (c *Cyw4343w[BusT, CacheT]) initBackplane() error {
+	// Bring the bus up far enough to reach the bus and backplane functions.
+	if err := c.bus.init(); err != nil {
 		return err
 	}
 
-	// Send CMD5 with argument 0 to query the card
-	_, err = c.host.SendCommand(sdio.Command{
-		Class:    sdio.CMD5,
-		Argument: 0,
-	})
-
+	// Request the ALP clock and wait for it.
+	err := c.writeRegisterValue(backplaneFunction, sdioChipClockCsr, 1, sbsdioAlpAvailReq)
 	if err != nil {
-		c.mutex.Unlock()
 		return err
 	}
 
-	for retry := 0; retry < 1000; retry++ {
-		// Send CMD5 to get the ready status of the card.
-		resp, err = c.host.SendCommand(sdio.Command{
-			Class: sdio.CMD5,
-			Argument: sdio.CMD5Args{
-				VoltageBits: 0x00FF8000,
-			}.Value(),
-		})
-
-		if err != nil {
-			time.Sleep(time.Millisecond * 5)
-			continue
-		} else {
-			r4 := sdio.R4(resp[0])
-			if !r4.Ready() {
-				// The card is not ready. Try again.
-				time.Sleep(time.Millisecond * 5)
-				continue
-			}
-			ready = true
-		}
-		break
-	}
-
-	if !ready {
-		c.mutex.Unlock()
-		return sdio.ErrNotReady
-	}
-
-	// Send CMD3 to get the address of the card.
-	resp, err = c.host.SendCommand(sdio.Command{
-		Class: sdio.CMD3,
-	})
-
-	if err != nil {
-		c.mutex.Unlock()
-		return err
-	}
-
-	r6 := sdio.R6(resp[0])
-
-	// Send CMD7 with the returned RCA to select the card.
-	_, err = c.host.SendCommand(sdio.Command{
-		Class: sdio.CMD7,
-		Argument: sdio.CMD7Args{
-			RCA: r6.RCA(),
-		}.Value(),
-	})
-
-	if err != nil {
-		c.mutex.Unlock()
-		return err
-	}
-
-	c.mutex.Unlock()
-	return nil
-}
-
-func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
-	// Enable the backplane.
 	deadline := time.Now().Add(defaultTimeout)
-	_ = deadline
 	for {
-		err := c.writeRegisterValue(busFunction, sdiodCccrIoen, 1, sdioFuncEnable1)
+		csr, err := c.readRegisterValue(backplaneFunction, sdioChipClockCsr, 1)
 		if err != nil {
 			return err
 		}
-
+		if csr&sbsdioAlpAvail != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errTimeout
+		}
 		time.Sleep(time.Millisecond)
-
-		var value uint32
-		value, err = c.readRegisterValue(busFunction, sdiodCccrIoen, 1)
-		if err != nil {
-			return err
-		}
-
-		if value == sdioFuncEnable1 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
-		}
-	}
-
-	// Wait until the backplane is ready.
-	deadline = time.Now().Add(defaultTimeout)
-	for {
-		err := c.writeRegisterValue(busFunction, sdiodCccrBlksize0, 1, 64)
-		if err != nil {
-			return err
-		}
-
-		time.Sleep(time.Millisecond)
-
-		value, err := c.readRegisterValue(busFunction, sdiodCccrBlksize0, 1)
-		if err != nil {
-			return err
-		}
-
-		if value == 64 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
-		}
-	}
-
-	// Set all block register sizes.
-	err := c.writeRegisterValue(busFunction, sdiodCccrBlksize0, 1, blockSize)
-	if err != nil {
-		return err
-	}
-
-	err = c.writeRegisterValue(busFunction, sdiodCccrF1blksize0, 1, blockSize)
-	if err != nil {
-		return err
-	}
-
-	err = c.writeRegisterValue(busFunction, sdiodCccrF2blksize0, 1, blockSize)
-	if err != nil {
-		return err
-	}
-
-	err = c.writeRegisterValue(busFunction, sdiodCccrF2blksize1, 1, 0)
-	if err != nil {
-		return err
-	}
-
-	// Enable interrupts.
-	err = c.writeRegisterValue(busFunction, sdiodCccrInten, 1, 0x1|0x2|0x4)
-	if err != nil {
-		return err
-	}
-
-	// Wait for the backplane to be ready.
-	deadline = time.Now().Add(defaultTimeout)
-	for {
-		value6, err := c.readRegisterValue(busFunction, sdiodCccrIordy, 1)
-		if err != nil {
-			return err
-		}
-
-		// Function 1 IO Ready.
-		if value6&0x02 != 0 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
-		}
-
-		time.Sleep(time.Millisecond)
-	}
-
-	// Set the ALP.
-	err = c.writeRegisterValue(backplaneFunction, sdioChipClockCsr, 1, 0x08)
-	if err != nil {
-		return err
-	}
-
-	deadline = time.Now().Add(defaultTimeout)
-	for {
-		value3, err := c.readRegisterValue(backplaneFunction, sdioChipClockCsr, 1)
-		if err != nil {
-			return err
-		}
-
-		if value3&0x40 != 0 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
-		}
 	}
 
 	// Clear ALP request.
@@ -443,83 +223,19 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 		return err
 	}
 
-	// Disable extra SDIO pull-ups.
-	err = c.writeRegisterValue(backplaneFunction, sdioPullUp, 1, 0)
-	if err != nil {
+	// Enable F2 and the bus interrupts.
+	if err = c.bus.enableWLAN(); err != nil {
 		return err
 	}
 
-	// Enable F1 and F2
-	err = c.writeRegisterValue(busFunction, sdiodCccrIoen, 1, sdioFuncEnable1|sdioFuncEnable2)
+	// Read the chip id.
+	chipIdAddr, err := c.bus.chipIDAddress()
 	if err != nil {
 		return err
 	}
-
-	// Route interrupts to WL_HOST_WAKE as well (active high), as WHD does in
-	// whd_bus_sdio_init_oob_intr. The in-band SDIO interrupt still works.
-	if c.hostWakeOOB {
-		err = c.writeRegisterValue(busFunction, sdiodSepIntCtl, 1, sepIntrCtlMask|sepIntrCtlEn|sepIntrCtlPol)
-		if err != nil {
-			return err
-		}
-	}
-
-	// Enable F2 interrupt only.
-	err = c.writeRegisterValue(busFunction, sdiodCccrInten, 1, 0x01|0x04)
+	c.chipId, err = c.readBackplaneValue(chipIdAddr, 2)
 	if err != nil {
 		return err
-	}
-
-	// Check if the chip supports CHIPID read from SDIO core and bootloader handshake.
-	value7, err := c.readRegisterValue(busFunction, sdiodCccrBrcmCardcap, 1)
-	if err != nil {
-		return err
-	}
-	if value7&sdiodCccrBrcmCardcapChipidPresent != 0 {
-		var addrLow, addrMid, addrHigh, devctl uint32
-		var err error
-
-		devctl, err = c.readRegisterValue(backplaneFunction, sbsdioDeviceCtl, 1)
-		if err != nil {
-			return err
-		}
-
-		err = c.writeRegisterValue(backplaneFunction, sbsdioDeviceCtl, 1, devctl|sbsdioDevctlAddrRst)
-		if err != nil {
-			return err
-		}
-
-		addrLow, err = c.readRegisterValue(backplaneFunction, sbsdioFunc1Sbaddrlow, 1)
-		if err != nil {
-			return err
-		}
-
-		addrMid, err = c.readRegisterValue(backplaneFunction, sbsdioFunc1Sbaddrmid, 1)
-		if err != nil {
-			return err
-		}
-
-		addrHigh, err = c.readRegisterValue(backplaneFunction, sbsdioFunc1Sbaddrhigh, 1)
-		if err != nil {
-			return err
-		}
-
-		regAddr := ((addrLow << 8) | (addrMid << 16) | (addrHigh << 24)) + sdioCoreChipidReg
-		err = c.writeRegisterValue(backplaneFunction, sbsdioDeviceCtl, 1, devctl)
-		if err != nil {
-			return err
-		}
-
-		// Read the chip id.
-		c.chipId, err = c.readBackplaneValue(regAddr, 2)
-		if err != nil {
-			return err
-		}
-	} else {
-		c.chipId, err = c.readBackplaneValue(chipcommonBaseAddress, 2)
-		if err != nil {
-			return err
-		}
 	}
 
 	err = c.downloadFirmware()
@@ -530,18 +246,17 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 	// Wait for F2 to be ready.
 	deadline = time.Now().Add(defaultTimeout)
 	for {
-		value8, err := c.readRegisterValue(busFunction, sdiodCccrIordy, 1)
+		ready, err := c.bus.wlanReady()
 		if err != nil {
 			return err
 		}
-
-		if value8&0x04 != 0 {
+		if ready {
 			break
 		}
-
 		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
+			return errTimeout
 		}
+		time.Sleep(time.Millisecond)
 	}
 
 	err = c.enableSaveRestore()
@@ -553,15 +268,10 @@ func (c *Cyw4343w[HostT, CacheT]) initBackplane() error {
 	c.busIsUp = true
 
 	// Poll for initial credits.
-	err = c.poll()
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return c.poll()
 }
 
-func (c *Cyw4343w[HostT, CacheT]) LoadClm() error {
+func (c *Cyw4343w[BusT, CacheT]) LoadClm() error {
 	if len(c.clm) == 0 {
 		return errInvalidClmImage
 	}
@@ -611,7 +321,7 @@ func (c *Cyw4343w[HostT, CacheT]) LoadClm() error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) downloadFirmware() error {
+func (c *Cyw4343w[BusT, CacheT]) downloadFirmware() error {
 	ramStartAddress := atcmRamBaseAddress(c.chipId)
 	if ramStartAddress != 0 {
 		// For chips with ATCM RAM (e.g. CYW4373, CYW43909), halt and reset the ARM core.
@@ -701,7 +411,7 @@ func (c *Cyw4343w[HostT, CacheT]) downloadFirmware() error {
 		}
 
 		if time.Now().After(deadline) {
-			return sdio.ErrTimeout
+			return errTimeout
 		}
 
 		time.Sleep(time.Millisecond)
@@ -727,7 +437,7 @@ func (c *Cyw4343w[HostT, CacheT]) downloadFirmware() error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) writeBackplaneValue(address uint32, length uint8, value uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) writeBackplaneValue(address uint32, length uint8, value uint32) error {
 	err := c.setBackplaneWindow(address)
 	if err != nil {
 		return err
@@ -738,11 +448,10 @@ func (c *Cyw4343w[HostT, CacheT]) writeBackplaneValue(address uint32, length uin
 		address |= sbAccess24BFlag
 	}
 
-	_, err = c.transferValue(backplaneFunction, address, min(4, length), value, true)
-	return err
+	return c.bus.writeValue(backplaneFunction, address, min(4, length), value)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint8) (uint32, error) {
+func (c *Cyw4343w[BusT, CacheT]) readBackplaneValue(address uint32, length uint8) (uint32, error) {
 	err := c.setBackplaneWindow(address)
 	if err != nil {
 		return 0, err
@@ -753,7 +462,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint
 		address |= sbAccess24BFlag
 	}
 
-	raw, err := c.transferValue(backplaneFunction, address, min(4, length), 0, false)
+	raw, err := c.bus.readValue(backplaneFunction, address, min(4, length))
 	if err != nil {
 		return 0, err
 	}
@@ -773,7 +482,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneValue(address uint32, length uint
 	return raw & mask, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) writeBackplaneBytes(address uint32, data []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) writeBackplaneBytes(address uint32, data []byte) error {
 	if err := c.busWake(); err != nil {
 		return err
 	}
@@ -802,11 +511,7 @@ func (c *Cyw4343w[HostT, CacheT]) writeBackplaneBytes(address uint32, data []byt
 		// DataTransfer address within the window.
 		transAddr := address & backplaneAddressMask
 		chunk := data[offset : offset+transferSize]
-		err = c.write(DataTransfer{
-			Data:     chunk,
-			Address:  transAddr,
-			Function: uint32(backplaneFunction),
-		})
+		err = c.bus.writeBytes(backplaneFunction, transAddr, chunk)
 		if err != nil {
 			return err
 		}
@@ -825,7 +530,7 @@ func (c *Cyw4343w[HostT, CacheT]) writeBackplaneBytes(address uint32, data []byt
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) readBackplaneBytes(address uint32, data []byte) error {
+func (c *Cyw4343w[BusT, CacheT]) readBackplaneBytes(address uint32, data []byte) error {
 	if err := c.busWake(); err != nil {
 		return err
 	}
@@ -853,11 +558,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneBytes(address uint32, data []byte
 
 		// DataTransfer address within the window.
 		transAddr := address & backplaneAddressMask
-		err = c.read(DataTransfer{
-			Data:     data[offset : offset+transferSize],
-			Address:  transAddr,
-			Function: uint32(backplaneFunction),
-		})
+		err = c.bus.readBytes(backplaneFunction, transAddr, data[offset:offset+transferSize])
 		if err != nil {
 			return err
 		}
@@ -876,7 +577,7 @@ func (c *Cyw4343w[HostT, CacheT]) readBackplaneBytes(address uint32, data []byte
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) setBackplaneWindow(addr uint32) error {
+func (c *Cyw4343w[BusT, CacheT]) setBackplaneWindow(addr uint32) error {
 	const upperMask32 = uint32(0xFF00_0000)
 	const upperMiddleMask32 = uint32(0x00FF_0000)
 	const lowerMiddleMask32 = uint32(0x0000_FF00)
@@ -931,20 +632,19 @@ func (c *Cyw4343w[HostT, CacheT]) setBackplaneWindow(addr uint32) error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) writeRegisterValue(function busFunctionType, address uint32, length uint8, value uint32) error {
-	_, err := c.transferValue(function, address, min(4, length), value, true)
-	return err
+func (c *Cyw4343w[BusT, CacheT]) writeRegisterValue(function busFunctionType, address uint32, length uint8, value uint32) error {
+	return c.bus.writeValue(function, address, min(4, length), value)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) readRegisterValue(function busFunctionType, address uint32, length uint8) (uint32, error) {
-	return c.transferValue(function, address, min(4, length), 0, false)
+func (c *Cyw4343w[BusT, CacheT]) readRegisterValue(function busFunctionType, address uint32, length uint8) (uint32, error) {
+	return c.bus.readValue(function, address, min(4, length))
 }
 
-func (c *Cyw4343w[HostT, CacheT]) requestId() uint32 {
+func (c *Cyw4343w[BusT, CacheT]) requestId() uint32 {
 	return atomic.AddUint32(&c.requestIdCounter, 1)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) chipSpecificSocsramInit() error {
+func (c *Cyw4343w[BusT, CacheT]) chipSpecificSocsramInit() error {
 	switch c.chipId {
 	case 43430, 43439:
 		const sramBase = 0x18000000 + 0x4000
@@ -964,7 +664,7 @@ func (c *Cyw4343w[HostT, CacheT]) chipSpecificSocsramInit() error {
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) enableSaveRestore() error {
+func (c *Cyw4343w[BusT, CacheT]) enableSaveRestore() error {
 	ok, err := c.isFwSrCapable()
 	if err != nil {
 		return err
@@ -984,9 +684,8 @@ func (c *Cyw4343w[HostT, CacheT]) enableSaveRestore() error {
 		}
 	}
 
-	// Set brcmCardCapability to noCmdDecode mode. It makes sdiod_aos able to wake up the host for any activity of cmd
-	// line, even though the module won't decode or respond.
-	err = c.writeRegisterValue(busFunction, sdiodCccrBrcmCardcap, 1, sdiodCccrBrcmCardcapCmdNodec)
+	// Bus-specific part (SDIO: stop decoding commands while asleep).
+	err = c.bus.saveRestore()
 	if err != nil {
 		return err
 	}
@@ -1010,16 +709,18 @@ func (c *Cyw4343w[HostT, CacheT]) enableSaveRestore() error {
 		}
 	}
 
-	// Put SPI interface block to sleep.
-	err = c.writeRegisterValue(backplaneFunction, sdioPullUp, 1, 0xF)
-	if err != nil {
-		return err
+	// Put the unused bus interface block to sleep.
+	if c.bus.sleepPullUps() {
+		err = c.writeRegisterValue(backplaneFunction, sdioPullUp, 1, 0xF)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) isFwSrCapable() (bool, error) {
+func (c *Cyw4343w[BusT, CacheT]) isFwSrCapable() (bool, error) {
 	srCtrl, err := c.readBackplaneValue(chipcommonBaseAddress+0x508, 4)
 	if err != nil {
 		return false, err
@@ -1029,7 +730,7 @@ func (c *Cyw4343w[HostT, CacheT]) isFwSrCapable() (bool, error) {
 
 // busWake ensures the SDIO bus is awake and ready for backplane access.
 // This must be called before any backplane register read/write when save/restore is enabled.
-func (c *Cyw4343w[HostT, CacheT]) busWake() error {
+func (c *Cyw4343w[BusT, CacheT]) busWake() error {
 	if !c.busSleepEnabled {
 		return nil
 	}
@@ -1061,7 +762,7 @@ func (c *Cyw4343w[HostT, CacheT]) busWake() error {
 }
 
 // busSleep puts the SDIO bus into low-power mode when idle.
-func (c *Cyw4343w[HostT, CacheT]) busSleep() error {
+func (c *Cyw4343w[BusT, CacheT]) busSleep() error {
 	if !c.busSleepEnabled {
 		return nil
 	}
@@ -1071,17 +772,17 @@ func (c *Cyw4343w[HostT, CacheT]) busSleep() error {
 }
 
 // ensureBackplaneUp verifies that WLAN function F2 is ready for data transfer.
-func (c *Cyw4343w[HostT, CacheT]) ensureBackplaneUp() (bool, error) {
+func (c *Cyw4343w[BusT, CacheT]) ensureBackplaneUp() (bool, error) {
 	if c.busIsUp {
 		return true, nil
 	}
 
-	val, err := c.readRegisterValue(busFunction, sdiodCccrIordy, 1)
+	ready, err := c.bus.wlanReady()
 	if err != nil {
 		return false, err
 	}
 
-	if val&sdioFuncEnable2 != 0 {
+	if ready {
 		c.busIsUp = true
 		return true, nil
 	}

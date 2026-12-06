@@ -12,6 +12,7 @@ const (
 	errSSIDTooLong            _error = "SSID exceeds 32 bytes"
 	errPoolExhausted          _error = "pool exhausted"
 	errFirmwareHalted         _error = "firmware halted"
+	errBusNotResponding       _error = "gSPI bus not responding (no 0xFEEDBEAD)"
 )
 
 // Exported errors returned by the WLAN API.

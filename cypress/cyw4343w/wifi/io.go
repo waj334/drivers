@@ -4,8 +4,6 @@ import (
 	"cache"
 	"encoding/binary"
 	"unsafe"
-
-	"pkg.si-go.dev/chip/core/hal/sdio"
 )
 
 const (
@@ -16,35 +14,28 @@ const (
 	maxFramesPerPoll = 32
 )
 
-func ioTransfer(data []byte) DataTransfer {
-	return DataTransfer{
-		Data:     data,
-		Address:  0,
-		Function: uint32(wlanFunction),
-	}
+// readF2 reads data from the WLAN function's receive FIFO.
+func (c *Cyw4343w[BusT, CacheT]) readF2(data []byte) error {
+	return c.bus.readBytes(wlanFunction, 0, data)
 }
 
-// abortRead sends an I/O abort to terminate a failed SDIO transfer on F2.
-func (c *Cyw4343w[HostT, CacheT]) abortRead() {
-	// Write to the CCCR I/O Abort register to abort the current F2 operation.
-	_ = c.writeRegisterValue(busFunction, sdiodCccrIoabort, 1, uint32(wlanFunction))
-
-	// Also set the read frame terminate bit in the frame control register.
-	_ = c.writeRegisterValue(backplaneFunction, sdioFrameControl, 1, sfcRfTerm)
+// abortRead terminates a failed or unwanted F2 read.
+func (c *Cyw4343w[BusT, CacheT]) abortRead() {
+	c.bus.abortRead()
 }
 
 // Poll services the WLAN chip: it reads every pending frame and dispatches
 // IOCTL responses, data frames and asynchronous events. It is safe to call
 // from a dedicated goroutine; driver calls that wait on the firmware also poll
 // on their own when no other goroutine is polling.
-func (c *Cyw4343w[HostT, CacheT]) Poll() error {
+func (c *Cyw4343w[BusT, CacheT]) Poll() error {
 	c.mutex.Lock()
 	err := c.poll()
 	c.mutex.Unlock()
 	return err
 }
 
-func (c *Cyw4343w[HostT, CacheT]) poll() error {
+func (c *Cyw4343w[BusT, CacheT]) poll() error {
 	if !c.busIsUp {
 		return nil
 	}
@@ -82,7 +73,7 @@ func (c *Cyw4343w[HostT, CacheT]) poll() error {
 
 // readFrame reads one SDPCM frame from F2. more is false when the firmware had
 // no further frame queued.
-func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, err error) {
+func (c *Cyw4343w[BusT, CacheT]) readFrame() (handle BufferHandle, more bool, err error) {
 	// Check that the WLAN backplane is up before continuing.
 	up, err := c.ensureBackplaneUp()
 	if err != nil || !up {
@@ -96,8 +87,16 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 		hdr[i] = 0
 	}
 
+	// gSPI reports the frame length, and the frame must be read in one
+	// transaction.
+	if pending, known, err := c.bus.frameLength(); err != nil {
+		return BufferHandle{}, false, err
+	} else if known {
+		return c.readSizedFrame(pending)
+	}
+
 	// Read the frame header and verify validity.
-	err = c.read(ioTransfer(hdr[:initialRead]))
+	err = c.readF2(hdr[:initialRead])
 	if err != nil {
 		c.abortRead()
 		return BufferHandle{}, false, err
@@ -118,7 +117,7 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 
 	if length == uint16(sdpcmHeaderLength) {
 		// Header-only frame carrying credit/flow-control state.
-		err = c.read(ioTransfer(hdr[initialRead:sdpcmHeaderLength]))
+		err = c.readF2(hdr[initialRead:sdpcmHeaderLength])
 		if err != nil {
 			c.abortRead()
 			return BufferHandle{}, false, err
@@ -135,7 +134,7 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 	if data == nil {
 		// Either too large or no buffer is free. Drain the SDPCM header so the
 		// credit state is not lost, then discard the rest of the frame.
-		err = c.read(ioTransfer(hdr[initialRead:sdpcmHeaderLength]))
+		err = c.readF2(hdr[initialRead:sdpcmHeaderLength])
 		if err == nil {
 			c.updateCredit(hdr)
 		}
@@ -152,7 +151,7 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 	// Read the rest of the data.
 	rest := data[n:length]
 	c.rxPool.CompleteRx(rest)
-	err = c.read(ioTransfer(rest))
+	err = c.readF2(rest)
 	if err != nil {
 		c.rxPool.Put(data)
 		c.abortRead()
@@ -160,6 +159,67 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 	}
 	c.rxPool.CompleteRx(rest)
 
+	return c.rxHandle(data, length), true, nil
+}
+
+// readSizedFrame reads one F2 frame whose length the bus reported.
+func (c *Cyw4343w[BusT, CacheT]) readSizedFrame(pending uint32) (BufferHandle, bool, error) {
+	if pending == 0 {
+		return BufferHandle{}, false, nil
+	}
+	hdr := c.rxHeader[:]
+
+	var data []byte
+	if pending >= uint32(sdpcmHeaderLength) && uintptr(pending) <= c.rxPool.SlotSize() {
+		data = c.rxPool.Get()
+	}
+	if data == nil {
+		// Too short, too large or no buffer is free: keep the credit state
+		// from the SDPCM header and drop the rest of the frame.
+		if pending >= uint32(sdpcmHeaderLength) {
+			if err := c.readF2(hdr[:sdpcmHeaderLength]); err != nil {
+				return BufferHandle{}, false, err
+			}
+			c.updateCredit(hdr)
+		}
+		if pending > uint32(sdpcmHeaderLength) {
+			c.abortRead()
+		}
+		if c.debug {
+			debugLogU32("[POLL] dropped rx frame len=", pending, "\n")
+		}
+		return BufferHandle{}, true, nil
+	}
+
+	frame := data[:pending]
+	c.rxPool.CompleteRx(frame)
+	if err := c.readF2(frame); err != nil {
+		c.rxPool.Put(data)
+		c.abortRead()
+		return BufferHandle{}, false, err
+	}
+	c.rxPool.CompleteRx(frame)
+
+	length := binary.LittleEndian.Uint16(frame[0:2])
+	lengthCheck := binary.LittleEndian.Uint16(frame[2:4])
+	if (length|lengthCheck == 0) || (length^lengthCheck != 0xFFFF) ||
+		length < uint16(sdpcmHeaderLength) || uint32(length) > pending {
+		c.rxPool.Put(data)
+		return BufferHandle{}, true, nil
+	}
+
+	if length == uint16(sdpcmHeaderLength) {
+		// Header-only frame carrying credit/flow-control state.
+		c.updateCredit(frame)
+		c.rxPool.Put(data)
+		return BufferHandle{}, true, nil
+	}
+
+	return c.rxHandle(data, length), true, nil
+}
+
+// rxHandle wraps a received rx pool slot in a BufferHandle.
+func (c *Cyw4343w[BusT, CacheT]) rxHandle(data []byte, length uint16) BufferHandle {
 	slotPtr := unsafe.Pointer(&data[0])
 	idx := c.rxPool.SlotIndex(slotPtr)
 	var gen uint32
@@ -168,15 +228,15 @@ func (c *Cyw4343w[HostT, CacheT]) readFrame() (handle BufferHandle, more bool, e
 	}
 	return BufferHandle{
 		Data:    data[:length],
-		release: releaseRxSlot[HostT, CacheT],
+		release: releaseRxSlot[BusT, CacheT],
 		owner:   unsafe.Pointer(c),
 		slot:    slotPtr,
 		gen:     gen,
-	}, true, nil
+	}
 }
 
-func releaseRxSlot[HostT sdio.Host, CacheT cache.CacheOps](owner, slot unsafe.Pointer, gen uint32) {
-	c := (*Cyw4343w[HostT, CacheT])(owner)
+func releaseRxSlot[BusT Bus, CacheT cache.CacheOps](owner, slot unsafe.Pointer, gen uint32) {
+	c := (*Cyw4343w[BusT, CacheT])(owner)
 	idx := c.rxPool.SlotIndex(slot)
 	if idx < uintptr(len(c.rxSlotGen)) {
 		if !c.rxSlotGen[idx].CompareAndSwap(gen, gen+1) {
@@ -186,7 +246,7 @@ func releaseRxSlot[HostT sdio.Host, CacheT cache.CacheOps](owner, slot unsafe.Po
 	c.rxPool.PutSlot(slot)
 }
 
-func (c *Cyw4343w[HostT, CacheT]) receiveOnePacket() (bool, error) {
+func (c *Cyw4343w[BusT, CacheT]) receiveOnePacket() (bool, error) {
 	handle, more, err := c.readFrame()
 	if err != nil {
 		return false, err
@@ -204,7 +264,7 @@ func (c *Cyw4343w[HostT, CacheT]) receiveOnePacket() (bool, error) {
 	return more, nil
 }
 
-func (c *Cyw4343w[HostT, CacheT]) packetAvailableToRead() (bool, error) {
+func (c *Cyw4343w[BusT, CacheT]) packetAvailableToRead() (bool, error) {
 	base := sdiodCoreBaseAddress(c.chipId)
 
 	// Check that the WLAN backplane is up before continuing.
@@ -214,6 +274,12 @@ func (c *Cyw4343w[HostT, CacheT]) packetAvailableToRead() (bool, error) {
 	}
 	if !up {
 		return false, nil
+	}
+
+	// Read and clear the bus-level interrupt state (gSPI).
+	busPending, err := c.bus.pendingInterrupts()
+	if err != nil {
+		return false, err
 	}
 
 	// Read the interrupt status.
@@ -246,5 +312,5 @@ func (c *Cyw4343w[HostT, CacheT]) packetAvailableToRead() (bool, error) {
 		}
 	}
 
-	return irqStatus&iHmbSwMask != 0, nil
+	return busPending || irqStatus&iHmbSwMask != 0, nil
 }
