@@ -3,8 +3,7 @@
 package bootloader
 
 import (
-	"pkg.si-go.dev/chip/arm/cortexm"
-	"pkg.si-go.dev/chip/arm/cortexm/platform/raspberrypi/rp2350"
+	"pkg.si-go.dev/chip/platform/raspberrypi/rp2350"
 )
 
 func clearBootloaderMagic(_ uint32) {}
@@ -14,5 +13,5 @@ func clearBootloaderMagic(_ uint32) {}
 // it falls back to a plain system reset so the device never hangs.
 func ResetToBootloader(_ uint32) {
 	rp2350.ResetUSBBoot(0, 0)
-	cortexm.SystemReset()
+	rp2350.SystemReset()
 }
