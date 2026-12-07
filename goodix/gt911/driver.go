@@ -8,15 +8,12 @@ import (
 )
 
 const (
-	// GT911 can be selected as either 0x5D/0xBA or 0x14/0x28.
-	// Keep the 8-bit write-address default because your existing skeleton used 0xBA.
-	// If your I2C HAL expects 7-bit addresses, set Config.Address to Address5D or Address14.
-	AddressBA uint16 = 0xBA
-	Address28 uint16 = 0x28
+	// The GT911 answers at 7-bit address 0x5D or 0x14, selected by the
+	// level of INT during reset.
 	Address5D uint16 = 0x5D
 	Address14 uint16 = 0x14
 
-	busAddress = AddressBA
+	busAddress = Address5D
 
 	MaxI2CClockHz  = 400_000
 	MaxTouchPoints = 5
@@ -71,8 +68,6 @@ type Error string
 func (e Error) Error() string { return string(e) }
 
 const (
-	ErrShortWrite      Error = "gt911: short i2c write"
-	ErrShortRead       Error = "gt911: short i2c read"
 	ErrWriteTooLarge   Error = "gt911: write is too large for driver scratch buffer"
 	ErrBadTouchCount   Error = "gt911: invalid touch count"
 	ErrBufferTooSmall  Error = "gt911: touch buffer is too small"
@@ -140,9 +135,7 @@ type GT911[
 	yResolution uint16
 	maxTouches  uint8
 
-	inputMode  pin.Mode
-	outputMode pin.Mode
-	irqMode    pin.IRQMode
+	irqMode pin.IRQMode
 
 	onTouch         TouchHandler
 	readInInterrupt bool
@@ -165,8 +158,8 @@ type Config[
 	IRQ   PinT
 	Reset PinT
 
-	// Address is the value expected by the target I2C HAL. Your current skeleton used
-	// 0xBA. Use 0x5D instead if the HAL expects 7-bit addresses.
+	// Address is the 7-bit I2C address, Address5D (the default when zero) or
+	// Address14.
 	Address uint16
 
 	// Optional. If non-zero, Init sets the I2C bus to this frequency.
@@ -176,9 +169,9 @@ type Config[
 	YResolution uint16
 	MaxTouches  uint8
 
-	InputMode  pin.Mode
-	OutputMode pin.Mode
-	IRQMode    pin.IRQMode
+	// IRQMode is the INT edge to interrupt on. It must match the trigger
+	// configured in the GT911 (register 0x804D). Zero selects pin.RisingEdge.
+	IRQMode pin.IRQMode
 
 	// OnTouch is called by HandleInterrupt/Poll after a successful coordinate read.
 	// The slice is backed by the driver; copy it if it must outlive the callback.
@@ -197,6 +190,11 @@ func NewGT911[
 	address := config.Address
 	if address == 0 {
 		address = busAddress
+	}
+
+	irqMode := config.IRQMode
+	if irqMode == pin.NoEdge {
+		irqMode = pin.RisingEdge
 	}
 
 	maxTouches := config.MaxTouches
@@ -219,9 +217,7 @@ func NewGT911[
 		yResolution: config.YResolution,
 		maxTouches:  maxTouches,
 
-		inputMode:  config.InputMode,
-		outputMode: config.OutputMode,
-		irqMode:    config.IRQMode,
+		irqMode: irqMode,
 
 		onTouch:         config.OnTouch,
 		readInInterrupt: config.ReadInInterrupt,
@@ -234,7 +230,7 @@ func (g *GT911[TransportT, PinT]) Init() error {
 		if clock > MaxI2CClockHz {
 			clock = MaxI2CClockHz
 		}
-		if !g.i2c.SetClockFrequency(clock) {
+		if err := g.i2c.SetFrequency(clock); err != nil {
 			return ErrClockFrequency
 		}
 	}
@@ -296,12 +292,12 @@ func (g *GT911[TransportT, PinT]) SetupConfig(maxTouches uint8) error {
 }
 
 func (g *GT911[TransportT, PinT]) Reset() {
-	g.reset.SetMode(g.outputMode)
+	g.reset.SetMode(pin.Output)
 
 	g.irq.SetInterrupt(g.irqMode, nil)
 
 	// INT selects address during reset.
-	g.irq.SetMode(g.outputMode)
+	g.irq.SetMode(pin.Output)
 	g.irq.Set(addressSelectLevel(g.address))
 
 	// Conservative power/reset settle.
@@ -317,7 +313,7 @@ func (g *GT911[TransportT, PinT]) Reset() {
 	time.Sleep(50 * time.Millisecond)
 
 	// Now release INT as input/floating.
-	g.irq.SetMode(g.inputMode)
+	g.irq.SetMode(pin.Input)
 
 	// Let firmware finish booting before I2C/config.
 	time.Sleep(50 * time.Millisecond)
@@ -439,7 +435,7 @@ func (g *GT911[TransportT, PinT]) ClearTouchStatus() error {
 func (g *GT911[TransportT, PinT]) Sleep() error {
 	// GT911 expects INT low before the screen-off command.
 	g.irq.SetInterrupt(g.irqMode, nil)
-	g.irq.SetMode(g.outputMode)
+	g.irq.SetMode(pin.Output)
 	g.irq.Set(false)
 	time.Sleep(5 * time.Millisecond)
 
@@ -454,10 +450,10 @@ func (g *GT911[TransportT, PinT]) Sleep() error {
 
 func (g *GT911[TransportT, PinT]) Wake() {
 	// Wake from sleep by driving INT high for 2ms to 5ms.
-	g.irq.SetMode(g.outputMode)
+	g.irq.SetMode(pin.Output)
 	g.irq.Set(true)
 	time.Sleep(3 * time.Millisecond)
-	g.irq.SetMode(g.inputMode)
+	g.irq.SetMode(pin.Input)
 	time.Sleep(50 * time.Millisecond)
 	g.irq.SetInterrupt(g.irqMode, g.irqHandler)
 }
@@ -573,35 +569,13 @@ func (g *GT911[TransportT, PinT]) writeRegisters(reg uint16, data []byte) error 
 	buf[1] = byte(reg)
 	copy(buf[2:], data)
 
-	n, err := g.i2c.WriteAddress(g.address, buf)
-	if err != nil {
-		return err
-	}
-	if n != len(buf) {
-		return ErrShortWrite
-	}
-	return nil
+	return g.i2c.Tx(g.address, buf, nil)
 }
 
 func (g *GT911[TransportT, PinT]) readRegisters(reg uint16, dst []byte) error {
 	addr := [2]byte{byte(reg >> 8), byte(reg)}
 
-	n, err := g.i2c.WriteAddress(g.address, addr[:])
-	if err != nil {
-		return err
-	}
-	if n != len(addr) {
-		return ErrShortWrite
-	}
-
-	n, err = g.i2c.ReadAddress(g.address, dst)
-	if err != nil {
-		return err
-	}
-	if n != len(dst) {
-		return ErrShortRead
-	}
-	return nil
+	return g.i2c.Tx(g.address, addr[:], dst)
 }
 
 func decodeStatus(value byte) TouchStatus {
@@ -615,7 +589,7 @@ func decodeStatus(value byte) TouchStatus {
 
 func addressSelectLevel(address uint16) bool {
 	switch address {
-	case Address28, Address14:
+	case Address14:
 		return true
 	default:
 		return false

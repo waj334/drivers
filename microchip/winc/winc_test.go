@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pkg.si-go.dev/chip/core/hal/pin"
+	"pkg.si-go.dev/chip/core/hal/spi"
 )
 
 // fakePin implements pin.Pin[*fakePin] with zero heap allocations.
@@ -25,7 +26,6 @@ func (p *fakePin) High()                         { p.Set(true) }
 func (p *fakePin) Low()                          { p.Set(false) }
 func (p *fakePin) Toggle()                       { p.Set(!p.level) }
 func (p *fakePin) Get() bool                     { return p.level }
-func (p *fakePin) SetValue(v uint) error         { p.Set(v != 0); return nil }
 func (p *fakePin) SetMode(m pin.Mode)            { p.mode = m }
 func (p *fakePin) GetMode() pin.Mode             { return p.mode }
 func (p *fakePin) SetOutputMode(pin.OutputMode)  {}
@@ -35,12 +35,6 @@ func (p *fakePin) GetSpeedMode() pin.SpeedMode   { return 0 }
 func (p *fakePin) SetPullMode(pin.PullMode)      {}
 func (p *fakePin) GetPullMode() pin.PullMode     { return 0 }
 func (p *fakePin) ClearInterrupt()               {}
-func (p *fakePin) Value() (uint, error) {
-	if p.level {
-		return 1, nil
-	}
-	return 0, nil
-}
 func (p *fakePin) SetInterrupt(mode pin.IRQMode, fn pin.InterruptHandler[*fakePin]) {
 	p.irqMode = mode
 	p.handler = fn
@@ -80,8 +74,7 @@ type simRxEvent struct {
 
 // fakeWINCChip emulates an ATWINC1500 rev 3A0 SPI slave in memory with zero heap allocations.
 type fakeWINCChip struct {
-	irqPin   *fakePin
-	selected bool
+	irqPin *fakePin
 
 	crcEnabled bool
 	pktSize    int
@@ -151,7 +144,6 @@ type fakeWINCChip struct {
 
 func (c *fakeWINCChip) reset(irq *fakePin) {
 	c.irqPin = irq
-	c.selected = false
 	c.crcEnabled = true
 	c.pktSize = 1024
 	c.phase = simPhaseIdle
@@ -240,10 +232,10 @@ func (c *fakeWINCChip) reset(irq *fakePin) {
 	binary.LittleEndian.PutUint16(c.dataMem[0x240:0x242], 1234)
 }
 
-func (c *fakeWINCChip) Select()   { c.selected = true }
-func (c *fakeWINCChip) Deselect() { c.selected = false }
+func (c *fakeWINCChip) SetMode(spi.Mode) error                 { return nil }
+func (c *fakeWINCChip) SetFrequency(hz uint32) (uint32, error) { return hz, nil }
 
-func (c *fakeWINCChip) Transact(rx, tx []byte) error {
+func (c *fakeWINCChip) Transfer(tx, rx []byte) error {
 	if _, err := c.Write(tx); err != nil {
 		return err
 	}
@@ -789,7 +781,7 @@ func (c *fakeWINCChip) onHifTxCommit() {
 	}
 }
 
-// fakeSerial implements io.ReadWriter over static buffers for SerialBridge tests.
+// fakeSerial implements core/hal/uart.UART over static buffers for SerialBridge tests.
 type fakeSerial struct {
 	rx    [128]byte
 	rxPos int
@@ -819,11 +811,22 @@ func (s *fakeSerial) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (s *fakeSerial) WriteString(str string) (int, error) {
+	n := copy(s.tx[s.txLen:], str)
+	s.txLen += n
+	return len(str), nil
+}
+
+func (s *fakeSerial) Buffered() int               { return s.rxLen - s.rxPos }
+func (s *fakeSerial) Flush() error                { return nil }
+func (s *fakeSerial) SetBaudRate(hz uint32) error { return nil }
+
 var (
 	testRxPoolMem [4 * 512]byte
 	testTxPoolMem [4 * 512]byte
 	testChip      fakeWINCChip
 	testIRQPin    fakePin
+	testCSPin     fakePin
 	testEnPin     fakePin
 	testRstPin    fakePin
 	testSerial    fakeSerial
@@ -842,6 +845,7 @@ func setupTestDriver(t *testing.T, withTxPool bool) (*pool.FixedPool[cache.NoCac
 	testChip.reset(&testIRQPin)
 	cfg := Config[*fakeWINCChip, *fakePin, cache.NoCache]{
 		SPI:              &testChip,
+		CS:               &testCSPin,
 		IRQ:              &testIRQPin,
 		Enable:           &testEnPin,
 		Reset:            &testRstPin,
@@ -1116,6 +1120,7 @@ func TestSerialBridgeZeroAlloc(t *testing.T) {
 	testChip.reset(&testIRQPin)
 	if err := testDrv.Configure(Config[*fakeWINCChip, *fakePin, cache.NoCache]{
 		SPI:              &testChip,
+		CS:               &testCSPin,
 		IRQ:              &testIRQPin,
 		Enable:           &testEnPin,
 		Reset:            &testRstPin,

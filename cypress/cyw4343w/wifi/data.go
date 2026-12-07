@@ -77,7 +77,12 @@ func (c *Cyw4343w[BusT, CacheT]) sendEthernet(index uint8, frame []byte) error {
 		return hal.ErrInvalidBuffer
 	}
 
-	totalLen := uint16(sdpcmHeaderLength) + bcdHeaderLength + uint16(len(frame))
+	// SDPCM data frames carry 2 bytes of alignment padding between the 12-byte
+	// SDPCM header and the 4-byte BDC header (headerLength = 14) so the 14-byte
+	// Ethernet header ends on a 4-byte boundary.
+	const sdpcmDataPad = 2
+
+	totalLen := uint16(sdpcmHeaderLength) + sdpcmDataPad + bcdHeaderLength + uint16(len(frame))
 	if uintptr(totalLen) > c.txPool.SlotSize() {
 		return hal.ErrInvalidBuffer
 	}
@@ -94,15 +99,20 @@ func (c *Cyw4343w[BusT, CacheT]) sendEthernet(index uint8, frame []byte) error {
 
 	// Build the payload before taking the bus so the critical section only
 	// covers sequencing and the transfer itself.
-	pkt[sdpcmHeaderLength+0] = bdcFlagVersion // flags: BDC protocol version 2
-	pkt[sdpcmHeaderLength+1] = 0              // priority: best effort
-	pkt[sdpcmHeaderLength+2] = index          // flags2: interface index
-	pkt[sdpcmHeaderLength+3] = 0              // data offset
-	copy(pkt[sdpcmHeaderLength+bcdHeaderLength:], frame)
+	const bdcOff = int(sdpcmHeaderLength) + sdpcmDataPad
+	pkt[sdpcmHeaderLength+0] = 0
+	pkt[sdpcmHeaderLength+1] = 0
+	pkt[bdcOff+0] = bdcFlagVersion // flags: BDC protocol version 2
+	pkt[bdcOff+1] = 0              // priority: best effort
+	pkt[bdcOff+2] = index          // flags2: interface index
+	pkt[bdcOff+3] = 0              // data offset
+	copy(pkt[bdcOff+bcdHeaderLength:], frame)
 
 	c.iovarMutex.Lock()
 
+	c.mutex.Lock()
 	err := c.busWake()
+	c.mutex.Unlock()
 	if err == nil {
 		err = c.waitForFlowControl()
 	}
@@ -118,6 +128,7 @@ func (c *Cyw4343w[BusT, CacheT]) sendEthernet(index uint8, frame []byte) error {
 		return err
 	}
 
+	c.mutex.Lock()
 	header := (*sdpcmHeaderType)(unsafe.Pointer(&buf[0]))
 	*header = sdpcmHeaderType{
 		frameTag: [2]uint16{
@@ -127,13 +138,14 @@ func (c *Cyw4343w[BusT, CacheT]) sendEthernet(index uint8, frame []byte) error {
 		sdpcmSwHeaderType: sdpcmSwHeaderType{
 			sequence:        c.txSeq,
 			channelAndFlags: dataHeader,
-			headerLength:    uint8(sdpcmHeaderLength),
+			headerLength:    uint8(sdpcmHeaderLength + sdpcmDataPad),
 		},
 	}
 	c.txSeq++
 
 	c.txPool.PrepareTx(pkt)
 	err = c.bus.writeBytes(wlanFunction, 0, pkt)
+	c.mutex.Unlock()
 	c.iovarMutex.Unlock()
 
 	// Release the buffer back to the pool.

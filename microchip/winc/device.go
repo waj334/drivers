@@ -2,7 +2,6 @@ package winc
 
 import (
 	"cache"
-	"io"
 	"net"
 	"pool"
 	"sync"
@@ -10,34 +9,22 @@ import (
 	"time"
 
 	"pkg.si-go.dev/chip/core/hal/pin"
+	"pkg.si-go.dev/chip/core/hal/spi"
 )
 
-const (
-	defaultOutputMode pin.Mode    = 1 // Output across SiGo platform pin HALs
-	defaultInputMode  pin.Mode    = 0 // Input across SiGo platform pin HALs
-	defaultIRQMode    pin.IRQMode = 2 // FallingEdge across SiGo platform pin HALs
-)
+// irqMode is the edge of the active-low WINC IRQ line.
+const irqMode = pin.FallingEdge
 
-// SPI is the host SPI controller contract (matching pkg.si-go.dev/chip/core/hal/spi.SPI).
-type SPI interface {
-	io.ReadWriter
-	Transact(rx, tx []byte) error
-	Select()
-	Deselect()
-}
+// SPI is the host SPI controller contract.
+type SPI = spi.SPI
 
 // Config configures a WINC Device.
 type Config[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	SPI    SPIT
+	CS     PinT // chip select, driven low for each SPI transaction
 	IRQ    PinT
 	Enable PinT
 	Reset  PinT
-
-	// Optional pin mode overrides. When zero, OutputMode defaults to Output (1),
-	// InputMode defaults to Input (0), and IRQMode defaults to FallingEdge (2).
-	InputMode  pin.Mode
-	OutputMode pin.Mode
-	IRQMode    pin.IRQMode
 
 	// DisableIRQ disables host GPIO interrupt registration on IRQ so Poll
 	// queries the WINC interrupt status register directly.
@@ -99,12 +86,10 @@ func (f FirmwareInfo) versionCode() uint16 {
 // in Ethernet passthrough mode.
 type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	spi              SPIT
+	cs               PinT
 	irq              PinT
 	enable           PinT
 	reset            PinT
-	inputMode        pin.Mode
-	outputMode       pin.Mode
-	irqMode          pin.IRQMode
 	disableIRQ       bool
 	disableResetPins bool
 	mode             Mode
@@ -208,25 +193,14 @@ func (d *Device[SPIT, PinT, CacheT]) Configure(cfg Config[SPIT, PinT, CacheT]) e
 		return ErrInvalidPacketSize
 	}
 
-	outMode := cfg.OutputMode
-	if outMode == 0 && cfg.InputMode == 0 {
-		outMode = defaultOutputMode
-	}
-	irqMode := cfg.IRQMode
-	if irqMode == 0 {
-		irqMode = defaultIRQMode
-	}
-
 	d.pollMutex.Lock()
 	d.hifMutex.Lock()
 
 	d.spi = cfg.SPI
+	d.cs = cfg.CS
 	d.irq = cfg.IRQ
 	d.enable = cfg.Enable
 	d.reset = cfg.Reset
-	d.inputMode = cfg.InputMode
-	d.outputMode = outMode
-	d.irqMode = irqMode
 	d.disableIRQ = cfg.DisableIRQ
 	d.disableResetPins = cfg.DisableResetPins
 	d.mode = cfg.Mode
@@ -254,9 +228,12 @@ func (d *Device[SPIT, PinT, CacheT]) Initialize() error {
 		return nil
 	}
 
+	d.cs.High()
+	d.cs.SetMode(pin.Output)
+
 	if !d.disableIRQ {
-		d.irq.SetInterrupt(d.irqMode, nil)
-		d.irq.SetMode(d.inputMode)
+		d.irq.SetInterrupt(irqMode, nil)
+		d.irq.SetMode(pin.Input)
 	}
 
 	if !d.disableResetPins {
@@ -273,7 +250,7 @@ func (d *Device[SPIT, PinT, CacheT]) Initialize() error {
 
 	d.irqPending.Store(0)
 	if !d.disableIRQ {
-		d.irq.SetInterrupt(d.irqMode, d.irqHandler)
+		d.irq.SetInterrupt(irqMode, d.irqHandler)
 	}
 
 	d.initialized = true
@@ -286,7 +263,7 @@ func (d *Device[SPIT, PinT, CacheT]) Initialize() error {
 func (d *Device[SPIT, PinT, CacheT]) Reset() {
 	d.pollMutex.Lock()
 	if !d.disableIRQ {
-		d.irq.SetInterrupt(d.irqMode, nil)
+		d.irq.SetInterrupt(irqMode, nil)
 	}
 
 	d.hifMutex.Lock()
@@ -303,7 +280,7 @@ func (d *Device[SPIT, PinT, CacheT]) Reset() {
 func (d *Device[SPIT, PinT, CacheT]) Deinit() error {
 	d.pollMutex.Lock()
 	if !d.disableIRQ {
-		d.irq.SetInterrupt(d.irqMode, nil)
+		d.irq.SetInterrupt(irqMode, nil)
 	}
 
 	d.hifMutex.Lock()
@@ -323,8 +300,8 @@ func (d *Device[SPIT, PinT, CacheT]) Deinit() error {
 }
 
 func (d *Device[SPIT, PinT, CacheT]) hardwareResetPulse() {
-	d.enable.SetMode(d.outputMode)
-	d.reset.SetMode(d.outputMode)
+	d.enable.SetMode(pin.Output)
+	d.reset.SetMode(pin.Output)
 	d.enable.Low()
 	d.reset.Low()
 	time.Sleep(50 * time.Millisecond)

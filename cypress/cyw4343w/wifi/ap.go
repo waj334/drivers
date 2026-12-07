@@ -70,6 +70,9 @@ func (a *AccessPoint[BusT, CacheT]) MACAddress() ([6]byte, error) {
 		if err != nil {
 			return mac, err
 		}
+		if a.c.chipId == 43439 {
+			return mac, nil
+		}
 		return apMACFromSTA(mac), nil
 	}
 	return a.mac, nil
@@ -204,6 +207,12 @@ func (a *AccessPoint[BusT, CacheT]) Start(cfg APConfig) error {
 	}
 	exists := err == nil
 
+	// Limit the AMPDU BlockAck window to 2 frames on the AP, matching WHD /
+	// cyw43-driver so 802.11n stations do not overflow the firmware reorder buffer.
+	if err := c.setIovarU32(staInterface, IovarStrAmpduBaWindowSize, 2); err != nil && !IsUnsupported(err) {
+		return err
+	}
+
 	// SSID: bsscfg index, wlc_ssid_t. Setting it creates the bsscfg if needed.
 	s, sReq, err := c.beginBsscfgIovar(apInterface, IovarStrSsid, 4+ssidLength)
 	if err != nil {
@@ -231,22 +240,35 @@ func (a *AccessPoint[BusT, CacheT]) Start(cfg APConfig) error {
 		return err
 	}
 
-	// The AP needs a MAC address distinct from the station.
+	// Multi-MAC chips need a distinct AP MAC; single-MAC CYW43439 shares the
+	// hardware MAC with the station interface unless explicitly overridden.
 	mac := cfg.MAC
 	if mac == ([6]byte{}) {
 		sta, err := c.MACAddress()
 		if err != nil {
 			return err
 		}
-		mac = apMACFromSTA(sta)
+		if c.chipId == 43439 {
+			mac = sta
+		} else {
+			mac = apMACFromSTA(sta)
+		}
 	}
-	if err = c.setMACAddress(apInterface, mac); err != nil {
-		return err
+	if cfg.MAC != ([6]byte{}) || c.chipId != 43439 {
+		if err = c.setMACAddress(apInterface, mac); err != nil {
+			return err
+		}
 	}
 	a.mac = mac
 
-	if err = c.setIovarU32(apInterface, IovarStrChanspec, uint32(chanspec20(channel))); err != nil {
-		return err
+	if c.chipId == 43439 {
+		if err = c.setIoctlU32(staInterface, wlcSetChannel, uint32(channel)); err != nil {
+			return err
+		}
+	} else {
+		if err = c.setIovarU32(apInterface, IovarStrChanspec, uint32(chanspec20(channel))); err != nil {
+			return err
+		}
 	}
 
 	if err = c.setBsscfgIovarU32(apInterface, IovarStrWsec, cfg.Security.wsec()); err != nil {
@@ -275,6 +297,10 @@ func (a *AccessPoint[BusT, CacheT]) Start(cfg APConfig) error {
 		}
 	}
 
+	if err = c.setIoctlU32(apInterface, wlcSetGmode, gmodeAuto); err != nil && !IsUnsupported(err) {
+		return err
+	}
+
 	// Raise the multicast rate from the default 1 Mbit/s.
 	if err = c.setIovarU32(apInterface, IovarStr2gMulticastRate, apMulticastRate); err != nil {
 		return err
@@ -293,10 +319,12 @@ func (a *AccessPoint[BusT, CacheT]) Start(cfg APConfig) error {
 			return err
 		}
 	}
-	if cfg.DTIMInterval != 0 {
-		if err = a.SetDTIMInterval(cfg.DTIMInterval); err != nil {
-			return err
-		}
+	dtim := cfg.DTIMInterval
+	if dtim == 0 {
+		dtim = 1
+	}
+	if err = a.SetDTIMInterval(dtim); err != nil {
+		return err
 	}
 
 	// Bring the BSS up and wait for the link event.

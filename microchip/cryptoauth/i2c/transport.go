@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// DefaultAddress is the factory I2C address (8-bit form of 0x60).
-	DefaultAddress uint16 = 0xC0
+	// DefaultAddress is the factory 7-bit I2C address.
+	DefaultAddress uint16 = 0x60
 
 	// DefaultWakeDelay is tWHI for the ATECC608 (time from wake pulse to
 	// the device being ready). Other parts need less.
@@ -32,8 +32,7 @@ const (
 
 // Config configures a Transport.
 type Config struct {
-	// Address is the 8-bit (left aligned) device address. Zero selects
-	// DefaultAddress.
+	// Address is the 7-bit device address. Zero selects DefaultAddress.
 	Address uint16
 
 	// WakeDelay is the time between the wake pulse and reading the wake
@@ -80,25 +79,25 @@ func New[BusT hali2c.I2C](bus BusT, cfg Config) *Transport[BusT] {
 // 100 kHz, which holds SDA low for longer than tWLO. The NACK of that
 // transaction is expected and ignored.
 func (t *Transport[BusT]) Wake() error {
-	speed := t.bus.GetClockFrequency()
+	speed := t.bus.Frequency()
 	slow := speed > MaxWakeClockHz
 
 	var result error = cryptoauth.ErrWakeFailed
 	for attempt := 0; attempt < t.retries; attempt++ {
-		if slow && !t.bus.SetClockFrequency(MaxWakeClockHz) {
+		if slow && t.bus.SetFrequency(MaxWakeClockHz) != nil {
 			return cryptoauth.ErrNoClockChange
 		}
 
-		_, _ = t.bus.WriteAddress(0x00, nil)
+		_ = t.bus.Tx(0x00, nil, nil)
 
 		if slow {
-			t.bus.SetClockFrequency(speed)
+			_ = t.bus.SetFrequency(speed)
 		}
 
 		time.Sleep(t.wakeDelay)
 
 		var token [4]byte
-		if _, rerr := t.bus.ReadAddress(t.address, token[:]); rerr != nil {
+		if rerr := t.bus.Tx(t.address, nil, token[:]); rerr != nil {
 			result = rerr
 			continue
 		}
@@ -114,15 +113,13 @@ func (t *Transport[BusT]) Wake() error {
 // Idle puts the device into the idle state.
 func (t *Transport[BusT]) Idle() error {
 	t.buf[0] = wordIdle
-	_, err := t.bus.WriteAddress(t.address, t.buf[:1])
-	return err
+	return t.bus.Tx(t.address, t.buf[:1], nil)
 }
 
 // Sleep puts the device to sleep.
 func (t *Transport[BusT]) Sleep() error {
 	t.buf[0] = wordSleep
-	_, err := t.bus.WriteAddress(t.address, t.buf[:1])
-	return err
+	return t.bus.Tx(t.address, t.buf[:1], nil)
 }
 
 // Send writes a command packet.
@@ -132,8 +129,7 @@ func (t *Transport[BusT]) Send(packet []byte) error {
 	}
 	t.buf[0] = wordCommand
 	n := copy(t.buf[1:], packet)
-	_, err := t.bus.WriteAddress(t.address, t.buf[:1+n])
-	return err
+	return t.bus.Tx(t.address, t.buf[:1+n], nil)
 }
 
 // Receive reads a response packet. The device NACKs its address while it is
@@ -144,12 +140,13 @@ func (t *Transport[BusT]) Receive(buf []byte) (int, error) {
 	}
 
 	// Reset the output buffer address so the read starts at the count byte.
+	// The device expects separate transactions here, not a repeated START.
 	t.buf[0] = wordReset
-	if _, err := t.bus.WriteAddress(t.address, t.buf[:1]); err != nil {
+	if err := t.bus.Tx(t.address, t.buf[:1], nil); err != nil {
 		return 0, cryptoauth.ErrNoResponse
 	}
 
-	if _, err := t.bus.ReadAddress(t.address, buf[:1]); err != nil {
+	if err := t.bus.Tx(t.address, nil, buf[:1]); err != nil {
 		return 0, cryptoauth.ErrNoResponse
 	}
 
@@ -161,7 +158,7 @@ func (t *Transport[BusT]) Receive(buf []byte) (int, error) {
 		return 0, cryptoauth.ErrSmallBuffer
 	}
 
-	if _, err := t.bus.ReadAddress(t.address, buf[1:n]); err != nil {
+	if err := t.bus.Tx(t.address, nil, buf[1:n]); err != nil {
 		return 0, err
 	}
 	return n, nil

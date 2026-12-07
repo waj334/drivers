@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	corehal "pkg.si-go.dev/chip/core/hal"
 	"pkg.si-go.dev/chip/core/hal/usb"
 	"pkg.si-go.dev/chip/core/ringbuffer"
 )
@@ -183,15 +184,43 @@ func (d *Device[ControllerT]) BaudRate() uint32 {
 		uint32(d.lineCoding[3])<<24
 }
 
-// Read reads received bytes from the USB CDC Bulk OUT ring buffer.
+// Read implements core/hal/uart.UART. It waits (yielding to other goroutines)
+// until the host has sent at least one byte, then returns what is buffered.
 func (d *Device[ControllerT]) Read(p []byte) (int, error) {
-	if d.rxBuffer.Cap() == 0 || len(p) == 0 {
+	if len(p) == 0 {
 		return 0, nil
 	}
+	if d.rxBuffer.Cap() == 0 {
+		return 0, corehal.ErrInvalidState
+	}
 	d.rxMutex.Lock()
-	n := d.rxBuffer.Read(p)
-	d.rxMutex.Unlock()
-	return n, nil
+	defer d.rxMutex.Unlock()
+	for {
+		if n := d.rxBuffer.Read(p); n > 0 {
+			return n, nil
+		}
+		runtime.Gosched()
+	}
+}
+
+// Buffered returns the number of received bytes waiting to be read.
+func (d *Device[ControllerT]) Buffered() int {
+	return d.rxBuffer.Len()
+}
+
+// Flush waits until every queued byte has been handed to the host. It
+// returns immediately when no host terminal is connected, matching Write.
+func (d *Device[ControllerT]) Flush() error {
+	for d.Connected() && (d.txBuffer.Len() > 0 || d.txBusy.Load()) {
+		runtime.Gosched()
+	}
+	return nil
+}
+
+// SetBaudRate is accepted and ignored: on a CDC-ACM device the host owns the
+// line coding (see BaudRate), and the USB transfer rate does not depend on it.
+func (d *Device[ControllerT]) SetBaudRate(hz uint32) error {
+	return nil
 }
 
 // Write queues p for transmission to the host over USB CDC Bulk IN.

@@ -86,6 +86,12 @@ func (c *Cyw4343w[BusT, CacheT]) Start(opts StartOptions) error {
 	}
 	c.apstaEnabled = apsta == 1
 
+	// Bound AMPDU aggregation and RX buffer size to fit the chip's internal
+	// packet pool before bringing the radio up (matches cyw43-driver / WHD).
+	_ = c.setIovarU32(staInterface, IovarStrAmpduBaWindowSize, 8)
+	_ = c.setIovarU32(staInterface, IovarStrAmpduMpdu, 4)
+	_ = c.setIovarU32(staInterface, IovarStrAmpduRxFactor, 0)
+
 	if opts.Country != "" {
 		if err := c.SetCountry(opts.Country, opts.CountryRevision); err != nil {
 			return err
@@ -796,7 +802,7 @@ func (c *Cyw4343w[BusT, CacheT]) handleStaEvent(ev AsyncEvent) {
 		switch ev.Status {
 		case wlcEStatusSuccess:
 			*st |= joinAuthenticated
-		case wlcEStatusUnsolicited:
+		case wlcEStatusUnsolicited, wlcEStatusTimeout, wlcEStatusNoAck:
 		default:
 			done = true
 		}

@@ -3,9 +3,9 @@ package winc
 import (
 	"cache"
 	"encoding/binary"
-	"io"
 
 	"pkg.si-go.dev/chip/core/hal/pin"
+	"pkg.si-go.dev/chip/core/hal/uart"
 )
 
 type bridgeState uint8
@@ -39,7 +39,7 @@ const (
 
 // SerialBridge bridges a host UART/USB-CDC stream to the WINC SPI bus in
 // download mode for flashing firmware and TLS certificates without heap allocation.
-type SerialBridge[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps, SerialT io.ReadWriter] struct {
+type SerialBridge[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps, SerialT uart.UART] struct {
 	drv    *Device[SPIT, PinT, CacheT]
 	serial SerialT
 	state  bridgeState
@@ -72,7 +72,7 @@ func (b *SerialBridge[SPIT, PinT, CacheT, SerialT]) Init(
 }
 
 // NewSerialBridge creates a SerialBridge and places drv into download mode.
-func NewSerialBridge[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps, SerialT io.ReadWriter](
+func NewSerialBridge[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps, SerialT uart.UART](
 	serial SerialT,
 	drv *Device[SPIT, PinT, CacheT],
 ) (*SerialBridge[SPIT, PinT, CacheT, SerialT], error) {
@@ -87,6 +87,9 @@ func NewSerialBridge[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps, Serial
 func (b *SerialBridge[SPIT, PinT, CacheT, SerialT]) Process() error {
 	switch b.state {
 	case bridgeWaitOpCode:
+		if b.serial.Buffered() == 0 {
+			return nil
+		}
 		n, err := b.serial.Read(b.one[:])
 		if err != nil || n == 0 {
 			return nil
@@ -101,6 +104,9 @@ func (b *SerialBridge[SPIT, PinT, CacheT, SerialT]) Process() error {
 		}
 
 	case bridgeWaitHeader:
+		if b.serial.Buffered() == 0 {
+			return nil
+		}
 		n, _ := b.serial.Read(b.buf[b.bufLen:bridgeHeaderSize])
 		b.bufLen += n
 		if b.bufLen < bridgeHeaderSize {
@@ -121,6 +127,9 @@ func (b *SerialBridge[SPIT, PinT, CacheT, SerialT]) Process() error {
 
 	case bridgeWaitPayload:
 		target := int(b.payloadLength)
+		if b.serial.Buffered() == 0 {
+			return nil
+		}
 		n, _ := b.serial.Read(b.buf[b.bufLen:target])
 		b.bufLen += n
 		if b.bufLen >= target {

@@ -4,14 +4,29 @@ Peripheral, radio, display, security, USB, and inter-processor communication dri
 
 ## Supported Drivers
 
-### Wireless (Wi-Fi & Bluetooth)
+### Wireless (Wi-Fi, Bluetooth, 802.15.4, Thread, Zigbee, ANT, ESB & NFC-A)
 
 | Package | Device | Bus / Target | Description |
 | --- | --- | --- | --- |
-| [`cypress/cyw4343w/wifi`](cypress/cyw4343w/wifi) | Infineon / Cypress CYW4343W & CYW43439 (RM2) | SDIO (`SDIOBus`) or PIO half-duplex gSPI (`SPIBus`) | 2.4 GHz 802.11b/g/n Wi-Fi station & AP driver implementing `net.NetDevice` (Pico W, Pico 2 W, Plasma 2350 W, Arduino GIGA R1 WiFi) |
-| [`cypress/cyw4343w/bluetooth`](cypress/cyw4343w/bluetooth) | Infineon / Cypress CYW4343W & CYW43439 | UART (H4 HCI) | Bluetooth core power-up, `.hcd` firmware patch download, and standard H4 HCI packet transport |
-| [`espressif/esp32/wifi`](espressif/esp32/wifi) | Espressif ESP32-C3 integrated radio | On-chip RF/MAC (`esp32c3`) | 2.4 GHz 802.11b/g/n Wi-Fi driver (Station WPA/WPA2/WPA3, SoftAP, AP+STA, active/passive scan, power save, and `net.NetDevice` lwIP integration) |
+| [`cypress/cyw4343w/wifi`](cypress/cyw4343w/wifi) | Infineon / Cypress CYW4343W & CYW43439 (RM2) | SDIO (`SDIOBus`) or PIO half-duplex gSPI (`SPIBus`) | 2.4 GHz 802.11b/g/n Wi-Fi station & AP driver implementing `net.NetDevice`, plus zero-alloc `BluetoothBus` shared-bus H4 HCI transport for CYW43439 (Pico W, Pico 2 W, Plasma 2350 W, Arduino GIGA R1 WiFi) |
+| [`cypress/cyw4343w/bluetooth`](cypress/cyw4343w/bluetooth) | Infineon / Cypress CYW4343W & CYW43439 | UART or shared gSPI/SDIO (`wifi.BluetoothBus`) | Bluetooth core power-up, `.hcd` firmware patch download, and standard H4 HCI packet transport |
+| [`espressif/esp32/wifi`](espressif/esp32/wifi) | Espressif ESP32-C3 integrated radio | On-chip RF/MAC (`esp32c3`) | 2.4 GHz 802.11b/g/n Wi-Fi driver (Station WPA/WPA2/WPA3, SoftAP, AP+STA, active/passive scan, power save, concurrent BLE coexistence, and `net.NetDevice` lwIP integration) |
+| [`espressif/esp32/bluetooth`](espressif/esp32/bluetooth) | Espressif ESP32-C3 integrated radio | On-chip VHCI / RF (`esp32c3`) | Bluetooth Low Energy 5.0 H4 HCI controller driver with BLE advertising/scanning helpers and concurrent 2.4 GHz Wi-Fi coexistence |
 | [`microchip/winc`](microchip/winc) | Microchip ATWINC1500 | SPI | 2.4 GHz 802.11b/g/n Wi-Fi controller driver with raw 802.3 Ethernet bypass mode (`net.NetDevice`) |
+| [`nordic/nrf52840/bluetooth`](nordic/nrf52840/bluetooth) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB`/`CCM`/`AAR` (`nrf52840`) | Pure-Go Bluetooth Low Energy 5.4 Link Layer & H4 HCI controller (1M, 2M, Coded S=8/S=2 Long Range PHYs, Legacy/Extended/Periodic Advertising, CSA #2, AoA/AoD CTE, RPA privacy, scanning, and peripheral connections) |
+| [`nordic/nrf52840/mesh`](nordic/nrf52840/mesh) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB`/`CCM` (`nrf52840`) | Pure-Go Bluetooth Mesh Profile 1.0/1.1 stack (`s1`/`k1`–`k4` crypto, Network PDU encryption/obfuscation, RPL & managed-flooding relay, Unsegmented & Segmented Access messages, Secure Network Beacon, and PB-ADV/ADV bearer) |
+| [`nordic/nrf52840/ieee802154`](nordic/nrf52840/ieee802154) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `CCM` (`nrf52840`) | Pure-Go IEEE 802.15.4-2006/2015 250 kbps O-QPSK PHY & MAC (channels 11–26, unslotted CSMA-CA, CCA, Energy Detection scan, PAN/Short/EUI-64 filtering, 192 µs Immediate-ACK turnaround, and AES-128-CCM* MAC security) |
+| [`nordic/nrf52840/thread`](nordic/nrf52840/thread) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Pure-Go Thread 1.3 IPv6/6LoWPAN adaptation & Mesh Link Establishment stack (RFC 6282 IPHC/NHC-UDP compression, RFC 4944 FRAG1/FRAGN reassembly, RLOC16/link-local addressing, and AES-CCM* MLE on UDP 19788) |
+| [`nordic/nrf52840/zigbee`](nordic/nrf52840/zigbee) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Pure-Go Zigbee PRO / Zigbee 3.0 stack (Zigbee Beacons, AES-MMO key hashing, NWK Security Level 5 AES-128-CCM*, APS Data/ACK framing, and ZCL clusters incl. Basic, Identify, On/Off, and Temperature Measurement) |
+| [`nordic/nrf52840/ant`](nordic/nrf52840/ant) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` (`nrf52840`) | Pure-Go 2.4 GHz ANT 1 Mbps GFSK driver (8 logical channels, Master/Slave channel periods, wildcard Slave Channel ID pairing, Broadcast, Acknowledged, and multi-packet Burst transfers) |
+| [`nordic/nrf52840/esb`](nordic/nrf52840/esb) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` (`nrf52840`) | Pure-Go Nordic Enhanced ShockBurst (1M/2M GFSK, 8 address pipes, 1–252 B dynamic payloads, PTX auto-retransmit, PRX auto-ACK with piggybacked payloads) and raw 2360–2500 MHz proprietary GFSK transceiver |
+| [`nordic/nrf52840/nfca`](nordic/nrf52840/nfca) | Nordic nRF52840 13.56 MHz NFCT | On-chip `NRF_NFCT` (`nrf52840`) | Pure-Go NFC-A (ISO/IEC 14443-3A) NFC Forum Type 2 Tag (NTAG READ/WRITE + 4-bit ACK/NAK) and Type 4A ISO-DEP (RATS/ATS + ISO 7816-4 APDUs) emulator with zero-alloc NDEF Record/Message codec |
+
+### Sensors & Inertial Measurement Units
+
+| Package | Device | Bus / Interface | Description |
+| --- | --- | --- | --- |
+| [`st/lsm6ds3`](st/lsm6ds3) | STMicroelectronics LSM6DS3 & LSM6DS3TR-C | `hal/i2c` | 6-axis inertial measurement unit driver (3-axis ±2/4/8/16 g accelerometer, 3-axis ±125–2000 dps gyroscope, and die temperature sensor in milli-g / mdps / milli-°C) |
 
 ### Security & Cryptographic Elements
 

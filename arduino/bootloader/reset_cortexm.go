@@ -1,4 +1,4 @@
-//go:build cortexm && !(stm32h7x7 && cortexm7) && !rp2040 && !rp2350
+//go:build cortexm && !(stm32h7x7 && cortexm7) && !rp2040 && !rp2350 && !nrf52840
 
 package bootloader
 

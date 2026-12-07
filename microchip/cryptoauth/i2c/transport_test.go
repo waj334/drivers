@@ -30,17 +30,30 @@ type fakeBus struct {
 	selfTestKO bool
 }
 
-func (b *fakeBus) SetClockFrequency(hz uint32) bool {
+func (b *fakeBus) SetFrequency(hz uint32) error {
 	if b.failClock {
-		return false
+		return nack{}
 	}
 	b.clock = hz
-	return true
+	return nil
 }
 
-func (b *fakeBus) GetClockFrequency() uint32 { return b.clock }
+func (b *fakeBus) Frequency() uint32 { return b.clock }
 
-func (b *fakeBus) WriteAddress(addr uint16, data []byte) (int, error) {
+func (b *fakeBus) Tx(addr uint16, w, r []byte) error {
+	if len(w) > 0 || len(r) == 0 {
+		if _, err := b.write(addr, w); err != nil {
+			return err
+		}
+	}
+	if len(r) > 0 {
+		_, err := b.read(addr, r)
+		return err
+	}
+	return nil
+}
+
+func (b *fakeBus) write(addr uint16, data []byte) (int, error) {
 	b.log = append(b.log, op{write: true, addr: addr, data: append([]byte{}, data...), clock: b.clock})
 	if addr == 0x00 {
 		if b.clock <= MaxWakeClockHz {
@@ -68,7 +81,7 @@ func (b *fakeBus) WriteAddress(addr uint16, data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (b *fakeBus) ReadAddress(addr uint16, data []byte) (int, error) {
+func (b *fakeBus) read(addr uint16, data []byte) (int, error) {
 	b.log = append(b.log, op{addr: addr, clock: b.clock})
 	if !b.awake {
 		return 0, nack{}
@@ -109,7 +122,7 @@ func TestWakeErrors(t *testing.T) {
 
 func TestSendReceive(t *testing.T) {
 	bus := &fakeBus{clock: 100_000}
-	tr := New(bus, Config{Address: 0xC2})
+	tr := New(bus, Config{Address: 0x61})
 	if err := tr.Wake(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +132,7 @@ func TestSendReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := bus.log[len(bus.log)-1]
-	if last.addr != 0xC2 || !bytes.Equal(last.data, append([]byte{0x03}, pkt...)) {
+	if last.addr != 0x61 || !bytes.Equal(last.data, append([]byte{0x03}, pkt...)) {
 		t.Fatalf("command write = %+v", last)
 	}
 

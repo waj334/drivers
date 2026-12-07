@@ -4,6 +4,7 @@ import (
 	"io"
 	"testing"
 
+	"pkg.si-go.dev/chip/core/hal/uart"
 	"pkg.si-go.dev/chip/core/hal/usb"
 )
 
@@ -11,6 +12,8 @@ var (
 	_ io.ReadWriter   = (*Device[*mockUSBController])(nil)
 	_ io.StringWriter = (*Device[*mockUSBController])(nil)
 )
+
+var _ uart.UART = (*Device[*mockUSBController])(nil)
 
 type mockUSBController struct {
 	cb         usb.DeviceCallbacks

@@ -237,7 +237,7 @@ type Config struct {
 	LockValue    uint8
 	LockConfig   uint8
 
-	I2CAddress uint8 // 8-bit (left aligned) address.
+	I2CAddress uint8 // Config-zone byte: 7-bit I2C address << 1 (0xC0 for 0x60).
 
 	CountMatchEnable bool  // Byte 18 bit 0.
 	CountMatchKey    uint8 // Byte 18 bits 4-7.

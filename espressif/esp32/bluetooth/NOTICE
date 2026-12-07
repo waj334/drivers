@@ -1,0 +1,27 @@
+Third-Party Notices for pkg.si-go.dev/drivers/espressif/esp32/bluetooth
+=======================================================================
+
+This package (together with pkg.si-go.dev/drivers/espressif/esp32/internal/radio)
+includes precompiled ESP32-C3 Bluetooth LE 5.0 controller, baseband, RF PHY,
+and Wi-Fi/BLE coexistence static libraries, C headers, and mask ROM symbol
+definitions distributed by Espressif Systems (Shanghai) CO LTD and the esp-rs
+project:
+
+1. Precompiled BLE controller & baseband libraries (`lib/esp32c3/libbtdm_app.a`,
+   `lib/esp32c3/libbtbb.a`), shared PHY/coexistence libraries
+   (`../internal/radio/lib/esp32c3/*.a`), and C headers
+   (`../internal/radio/include/`):
+   - Source: https://github.com/esp-rs/esp-wifi-sys
+   - Crate:  esp-wifi-sys-esp32c3 v0.3.0
+   - Commit: 34d9bb19fba5ec5fa8a68d340a1081877bd88c97
+   - Upstream: Espressif esp-wireless-drivers-3rdparty (esp32-bt-lib,
+     esp-phy-lib, esp-coex-lib)
+   - License: Apache License 2.0 OR MIT (headers and crate packaging);
+     Espressif wireless/BLE/PHY libraries licensed under Apache License 2.0.
+     See LICENSE-APACHE and LICENSE-MIT in this directory.
+
+2. ESP32-C3 mask ROM symbol address definitions
+   (`../internal/radio/ld/esp32c3_rom.ld`):
+   - Source: https://github.com/esp-rs/esp-hal (esp-rom-sys) / ESP-IDF
+   - Copyright (c) 2020-2026 Espressif Systems (Shanghai) CO LTD
+   - License: Apache License 2.0 (see LICENSE-APACHE).

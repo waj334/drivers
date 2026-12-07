@@ -290,9 +290,12 @@ func (c *Cyw4343w[BusT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, 
 
 	c.iovarMutex.Lock()
 
-	if err := c.busWake(); err != nil {
+	c.mutex.Lock()
+	wakeErr := c.busWake()
+	c.mutex.Unlock()
+	if wakeErr != nil {
 		c.iovarMutex.Unlock()
-		return BufferHandle{}, err
+		return BufferHandle{}, wakeErr
 	}
 
 	if err := c.waitForCredits(); err != nil {
@@ -300,6 +303,7 @@ func (c *Cyw4343w[BusT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, 
 		return BufferHandle{}, err
 	}
 
+	c.mutex.Lock()
 	ioctlId := c.requestId() & (cdcfIocIdMask >> cdcfIocIdShift)
 	totalLength := uint16(len(cmd.data))
 	dataLength := uint32(totalLength) - uint32(ioctlCommandHeaderLength)
@@ -338,6 +342,7 @@ func (c *Cyw4343w[BusT, CacheT]) sendIoctl(cmd ioctlCommandType) (BufferHandle, 
 
 	c.controlPool.PrepareTx(cmd.data)
 	err := c.bus.writeBytes(wlanFunction, 0, cmd.data)
+	c.mutex.Unlock()
 	if err != nil {
 		c.disarmIoctl()
 		c.iovarMutex.Unlock()

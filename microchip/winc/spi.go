@@ -24,9 +24,9 @@ const (
 )
 
 func (d *Device[SPIT, PinT, CacheT]) spiWrite(b []byte) error {
-	d.spi.Select()
+	d.cs.Low()
 	n, err := d.spi.Write(b)
-	d.spi.Deselect()
+	d.cs.High()
 	if err != nil {
 		return err
 	}
@@ -37,9 +37,9 @@ func (d *Device[SPIT, PinT, CacheT]) spiWrite(b []byte) error {
 }
 
 func (d *Device[SPIT, PinT, CacheT]) spiRead(b []byte) error {
-	d.spi.Select()
+	d.cs.Low()
 	n, err := d.spi.Read(b)
-	d.spi.Deselect()
+	d.cs.High()
 	if err != nil {
 		return err
 	}

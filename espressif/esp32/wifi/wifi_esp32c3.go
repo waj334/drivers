@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"pkg.si-go.dev/chip/riscv/rv32"
+	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"
 )
 
 const (
@@ -43,7 +46,15 @@ const (
 	espErrWifiNotConn  int32 = 0x300F
 
 	maxEthernetFrame = 1600
+	rxQueueCap       = 64
 )
+
+type rxQueuedFrame struct {
+	buf    unsafe.Pointer
+	eb     unsafe.Pointer
+	length uint16
+	isAP   bool
+}
 
 func mapEspErr(rc int32) error {
 	switch rc {
@@ -95,6 +106,13 @@ type Device struct {
 
 	staRxCb atomic.Pointer[func(net.RxFrame)]
 	apRxCb  atomic.Pointer[func(net.RxFrame)]
+
+	rxRing    [rxQueueCap]rxQueuedFrame
+	rxHead    uint8
+	rxTail    uint8
+	rxCount   uint8
+	rxRunning atomic.Bool
+	rxEv      event.Event
 
 	apDev apNetDevice
 }
@@ -155,11 +173,15 @@ func (d *Device) Init() error {
 		return ErrAlreadyInitialized
 	}
 
-	acquireModemDomain()
+	radio.AcquireModem()
+	radio.SetEventHandler(func(_ unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr) {
+		handleWifiEvent(eventID, eventData, eventDataSize)
+	})
 
 	dbg := int32(0)
 	if d.cfg.Debug {
 		dbg = 1
+		radio.SetDebug(true)
 	}
 	if rc := cWifiInitAll(
 		int32(d.cfg.StaticRxBuffers),
@@ -168,7 +190,9 @@ func (d *Device) Init() error {
 		int32(d.cfg.RxBAWindow),
 		dbg,
 	); rc != espOK {
-		releaseModemDomain()
+		radio.SetEventHandler(nil)
+		disableWifiISR()
+		radio.ReleaseModem()
 		activeDevice.Store(nil)
 		return mapEspErr(rc)
 	}
@@ -176,13 +200,19 @@ func (d *Device) Init() error {
 	cc := [4]byte{d.cfg.CountryCode[0], d.cfg.CountryCode[1], 0, 0}
 	if rc := cWifiSetCountry(&cc, !d.cfg.DisableIEEE80211d); rc != espOK {
 		_ = cWifiDeinitAll()
-		releaseModemDomain()
+		radio.SetEventHandler(nil)
+		disableWifiISR()
+		radio.ReleaseModem()
 		activeDevice.Store(nil)
 		return mapEspErr(rc)
 	}
 
 	_ = cWifiSetPS(int32(PowerSaveNone))
 	d.initialized = true
+	if d.rxRunning.CompareAndSwap(false, true) {
+		//sigo:stacksize 12288
+		go runWifiRxLoop(d)
+	}
 	return nil
 }
 
@@ -198,8 +228,12 @@ func (d *Device) Close() error {
 
 	d.staConnected.Store(false)
 	d.apStarted.Store(false)
+	d.rxRunning.Store(false)
+	d.rxEv.Signal()
 	_ = cWifiDeinitAll()
-	releaseModemDomain()
+	radio.SetEventHandler(nil)
+	disableWifiISR()
+	radio.ReleaseModem()
 
 	d.started = false
 	d.staEnabled = false
@@ -259,25 +293,28 @@ func (d *Device) ensureModeLocked(wantSTA, wantAP bool, postConfig func() int32)
 			return mapEspErr(rc)
 		}
 		d.started = true
+		_ = cWifiRegRxcbs(newSTA, newAP)
 		if d.cfg.MaxTxPowerQuarterDBm >= 8 && d.cfg.MaxTxPowerQuarterDBm <= 84 {
 			_ = cWifiSetMaxTxPower(d.cfg.MaxTxPowerQuarterDBm)
 		}
 		if newSTA {
 			_ = cWifiApplyScanDefaults()
 		}
+	} else if d.started {
+		_ = cWifiRegRxcbs(newSTA, newAP)
 	}
 	return nil
 }
 
 // MACAddress returns the 6-byte IEEE 802.11 station hardware MAC address.
 func (d *Device) MACAddress() ([6]byte, error) {
-	mac, _ := interfaceMAC(0)
+	mac, _ := radio.InterfaceMAC(radio.MACStation)
 	return mac, nil
 }
 
 // APMACAddress returns the 6-byte SoftAP hardware MAC address.
 func (d *Device) APMACAddress() ([6]byte, error) {
-	mac, _ := interfaceMAC(1)
+	mac, _ := radio.InterfaceMAC(radio.MACSoftAP)
 	return mac, nil
 }
 
@@ -717,44 +754,104 @@ func releaseWifiRxBuf(_, eb unsafe.Pointer, _ uint32) {
 	cWifiFreeRxBuf(eb)
 }
 
+func (d *Device) enqueueRx(isAP bool, buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32 {
+	if buffer == nil || length == 0 {
+		if eb != nil {
+			cWifiFreeRxBuf(eb)
+		}
+		return espOK
+	}
+	state := rv32.DisableInterrupts()
+	if d.rxCount >= rxQueueCap {
+		rv32.EnableInterrupts(state)
+		if eb != nil {
+			cWifiFreeRxBuf(eb)
+		}
+		return espErrNoMem
+	}
+	d.rxRing[d.rxTail] = rxQueuedFrame{
+		buf:    buffer,
+		eb:     eb,
+		length: length,
+		isAP:   isAP,
+	}
+	d.rxTail = (d.rxTail + 1) % rxQueueCap
+	d.rxCount++
+	rv32.EnableInterrupts(state)
+	d.rxEv.Signal()
+	return espOK
+}
+
+//sigo:stacksize 12288
+func runWifiRxLoop(d *Device) {
+	for {
+		d.rxEv.Clear()
+		for {
+			state := rv32.DisableInterrupts()
+			if d.rxCount == 0 {
+				rv32.EnableInterrupts(state)
+				break
+			}
+			item := d.rxRing[d.rxHead]
+			d.rxRing[d.rxHead] = rxQueuedFrame{}
+			d.rxHead = (d.rxHead + 1) % rxQueueCap
+			d.rxCount--
+			rv32.EnableInterrupts(state)
+
+			if !d.rxRunning.Load() {
+				cWifiFreeRxBuf(item.eb)
+				continue
+			}
+
+			var cbPtr *func(net.RxFrame)
+			if item.isAP {
+				if d.apStarted.Load() {
+					cbPtr = d.apRxCb.Load()
+				}
+			} else {
+				if d.staConnected.Load() {
+					cbPtr = d.staRxCb.Load()
+				}
+			}
+			if cbPtr == nil || *cbPtr == nil {
+				cWifiFreeRxBuf(item.eb)
+				continue
+			}
+			(*cbPtr)(net.RxFrame{
+				Data:        unsafe.Slice((*byte)(item.buf), int(item.length)),
+				ReleaseFn:   releaseWifiRxBuf,
+				ReleaseSlot: item.eb,
+			})
+		}
+		if !d.rxRunning.Load() {
+			return
+		}
+		d.rxEv.Wait()
+	}
+}
+
 //sigo:export sigoWifiRxSta _sigo_wifi_rx_sta
 func sigoWifiRxSta(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32 {
 	d := activeDevice.Load()
-	if d == nil || buffer == nil || length == 0 || !d.staConnected.Load() {
-		cWifiFreeRxBuf(eb)
-		return 0
+	if d == nil || !d.rxRunning.Load() {
+		if eb != nil {
+			cWifiFreeRxBuf(eb)
+		}
+		return espOK
 	}
-	cbPtr := d.staRxCb.Load()
-	if cbPtr == nil || *cbPtr == nil {
-		cWifiFreeRxBuf(eb)
-		return 0
-	}
-	(*cbPtr)(net.RxFrame{
-		Data:        unsafe.Slice((*byte)(buffer), int(length)),
-		ReleaseFn:   releaseWifiRxBuf,
-		ReleaseSlot: eb,
-	})
-	return 0
+	return d.enqueueRx(false, buffer, length, eb)
 }
 
 //sigo:export sigoWifiRxAp _sigo_wifi_rx_ap
 func sigoWifiRxAp(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32 {
 	d := activeDevice.Load()
-	if d == nil || buffer == nil || length == 0 || !d.apStarted.Load() {
-		cWifiFreeRxBuf(eb)
-		return 0
+	if d == nil || !d.rxRunning.Load() {
+		if eb != nil {
+			cWifiFreeRxBuf(eb)
+		}
+		return espOK
 	}
-	cbPtr := d.apRxCb.Load()
-	if cbPtr == nil || *cbPtr == nil {
-		cWifiFreeRxBuf(eb)
-		return 0
-	}
-	(*cbPtr)(net.RxFrame{
-		Data:        unsafe.Slice((*byte)(buffer), int(length)),
-		ReleaseFn:   releaseWifiRxBuf,
-		ReleaseSlot: eb,
-	})
-	return 0
+	return d.enqueueRx(true, buffer, length, eb)
 }
 
 //sigo:export sigoWifiTxDone _sigo_wifi_tx_done
@@ -795,6 +892,7 @@ func handleWifiEvent(eventID int32, eventData unsafe.Pointer, _ uintptr) {
 			d.stateMu.Unlock()
 		}
 		d.staConnected.Store(true)
+		_ = cWifiRegRxcbs(true, false)
 		d.staStateEv.Signal()
 
 	case wifiEventStaDisconnected:
@@ -821,6 +919,7 @@ func handleWifiEvent(eventID int32, eventData unsafe.Pointer, _ uintptr) {
 
 	case wifiEventApStart:
 		d.apStarted.Store(true)
+		_ = cWifiRegRxcbs(false, true)
 
 	case wifiEventApStop:
 		d.apStarted.Store(false)

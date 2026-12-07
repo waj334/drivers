@@ -3,8 +3,8 @@
 package wifi
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/include -I${SRCDIR}/include/esp32c3
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32c3 -T${SRCDIR}/ld/esp32c3_rom.ld -lnet80211 -lpp -lphy -lcoexist -lcore -lwpa_supplicant -lregulatory -lespnow -lmesh -lsmartconfig -lwapi
+#cgo CFLAGS: -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32c3
+#cgo LDFLAGS: -L${SRCDIR}/lib/esp32c3 -lnet80211 -lpp -lcore -lwpa_supplicant -lregulatory -lespnow -lmesh -lsmartconfig -lwapi
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -16,6 +16,8 @@ package wifi
 #include <sys/time.h>
 #include <unistd.h>
 
+#ifndef SIGO_ESP32_CGO_TYPES_DEFINED
+#define SIGO_ESP32_CGO_TYPES_DEFINED
 typedef int      _lock_t;
 typedef uint32_t TickType_t;
 typedef uint32_t UBaseType_t;
@@ -31,6 +33,7 @@ struct ets_timer {
     void    (*func)(void *priv);
     void     *priv;
 };
+#endif
 
 #include "sdkconfig.h"
 #include "esp_wifi.h"
@@ -43,28 +46,27 @@ struct ets_timer {
 #include "esp_coexist_adapter.h"
 #include "esp_event.h"
 
-// ROM UART helper for optional blob debug logging.
-extern int uart_tx_one_char(uint8_t c);
-
 // Heap bounds from esp32c3.ld for _get_free_heap_size().
 extern char __heap_end;
 
-// Go-exported OS adapter & hardware callbacks.
-extern uint32_t _sigo_phy_enter_critical(void);
-extern void     _sigo_phy_exit_critical(uint32_t level);
-extern uint32_t _sigo_phy_dport_reg_read(uint32_t reg);
-extern uint32_t _sigo_phy_rtc_get_xtal(void);
+// Shared radio C helpers exported by internal/radio.
+extern void    sigo_shared_vprint(const char *fmt, va_list ap);
+extern void    sigo_shared_phy_enable(void);
+extern void    sigo_shared_phy_disable(void);
+extern int32_t sigo_shared_coex_init(void);
+
+// Shared OS adapter & hardware callbacks exported by internal/radio.
 extern void     _sigo_fill_random(void *dst, uint32_t len);
 extern uint32_t _sigo_random_u32(void);
 extern int64_t  _sigo_timer_get_time_us(void);
 
-extern void     _sigo_osi_set_intr(int32_t cpu_no, uint32_t intr_source, uint32_t intr_num, int32_t intr_prio);
-extern void     _sigo_osi_clear_intr(uint32_t intr_source, uint32_t intr_num);
-extern void     _sigo_osi_set_isr(int32_t n, void *f, void *arg);
-extern void     _sigo_osi_ints_on(uint32_t mask);
-extern void     _sigo_osi_ints_off(uint32_t mask);
+extern void     _sigo_wifi_set_intr(int32_t cpu_no, uint32_t intr_source, uint32_t intr_num, int32_t intr_prio);
+extern void     _sigo_wifi_clear_intr(uint32_t intr_source, uint32_t intr_num);
+extern void     _sigo_wifi_set_isr(int32_t n, void *f, void *arg);
+extern void     _sigo_wifi_ints_on(uint32_t mask);
+extern void     _sigo_wifi_ints_off(uint32_t mask);
+
 extern bool     _sigo_osi_is_from_isr(void);
-extern int      _sigo_osi_is_in_isr(void);
 extern void*    _sigo_osi_spin_lock_create(void);
 extern void     _sigo_osi_spin_lock_delete(void *lock);
 extern uint32_t _sigo_osi_wifi_int_disable(void *wifi_int_mux);
@@ -75,8 +77,6 @@ extern void*    _sigo_osi_semphr_create(uint32_t max, uint32_t init);
 extern void     _sigo_osi_semphr_delete(void *semphr);
 extern int32_t  _sigo_osi_semphr_take(void *semphr, uint32_t block_time_tick);
 extern int32_t  _sigo_osi_semphr_give(void *semphr);
-extern int32_t  _sigo_osi_semphr_take_from_isr(void *semphr, void *hptw);
-extern int32_t  _sigo_osi_semphr_give_from_isr(void *semphr, void *hptw);
 extern void*    _sigo_osi_wifi_thread_semphr_get(void);
 
 extern void*    _sigo_osi_mutex_create(void);
@@ -88,7 +88,7 @@ extern int32_t  _sigo_osi_mutex_unlock(void *mutex);
 extern void*    _sigo_osi_queue_create(uint32_t queue_len, uint32_t item_size);
 extern void     _sigo_osi_queue_delete(void *queue);
 extern int32_t  _sigo_osi_queue_send(void *queue, void *item, uint32_t block_time_tick);
-extern int32_t  _sigo_osi_queue_send_from_isr(void *queue, void *item, void *hptw);
+extern int32_t  _sigo_osi_queue_send_from_isr(void *queue, void *item);
 extern int32_t  _sigo_osi_queue_send_to_back(void *queue, void *item, uint32_t block_time_tick);
 extern int32_t  _sigo_osi_queue_send_to_front(void *queue, void *item, uint32_t block_time_tick);
 extern int32_t  _sigo_osi_queue_recv(void *queue, void *item, uint32_t block_time_tick);
@@ -128,8 +128,6 @@ extern void     _sigo_osi_wifi_clock_enable(void);
 extern void     _sigo_osi_wifi_clock_disable(void);
 extern uint32_t _sigo_osi_slowclk_cal_get(void);
 extern uint32_t _sigo_osi_log_timestamp(void);
-extern void     _sigo_osi_phy_enable_clock(void);
-extern void     _sigo_osi_phy_disable_clock(void);
 extern int32_t  _sigo_osi_event_post(const char *event_base, int32_t event_id, void *event_data, size_t event_data_size, uint32_t ticks_to_wait);
 
 extern int32_t  _sigo_wifi_rx_sta(void *buffer, uint16_t len, void *eb);
@@ -137,7 +135,7 @@ extern int32_t  _sigo_wifi_rx_ap(void *buffer, uint16_t len, void *eb);
 extern void     _sigo_wifi_tx_done(uint8_t ifidx, uint8_t *data, uint16_t *data_len, bool tx_status);
 
 // ---------------------------------------------------------------------------
-// Global symbols expected by Espressif Wi-Fi / PHY / Coex / Supplicant libs
+// Wi-Fi Specific Global Symbols (libnet80211, libpp, libwpa_supplicant, etc.)
 // ---------------------------------------------------------------------------
 
 ESP_EVENT_DEFINE_BASE(WIFI_EVENT);
@@ -146,53 +144,22 @@ ESP_EVENT_DEFINE_BASE(SC_EVENT);
 // WPA3-SAE (bit 0) | Enterprise (bit 7), matching esp-radio defaults.
 uint64_t g_wifi_feature_caps = (1ULL << 0) | (1ULL << 7);
 
-static int sigo_wifi_debug_enabled = 0;
-
-static void sigo_vprint(const char *fmt, va_list ap) {
-    if (!sigo_wifi_debug_enabled || fmt == NULL) {
-        return;
-    }
-    char buf[192];
-    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
-    if (n <= 0) {
-        return;
-    }
-    if (n >= (int)sizeof(buf)) {
-        n = (int)sizeof(buf) - 1;
-    }
-    for (int i = 0; i < n; i++) {
-        if (buf[i] == '\n') {
-            uart_tx_one_char('\r');
-        }
-        uart_tx_one_char((uint8_t)buf[i]);
-    }
-}
-
-int coexist_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
-}
 int net80211_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
-}
-int phy_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
+    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
 }
 int pp_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
-}
-int rtc_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
+    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
 }
 int mesh_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
+    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
 }
 int sc_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_vprint(fmt, ap); va_end(ap); return 0;
+    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
 }
 
 static void sigo_log_writev(unsigned int level, const char *tag, const char *fmt, va_list args) {
     (void)level; (void)tag;
-    sigo_vprint(fmt, args);
+    sigo_shared_vprint(fmt, args);
 }
 
 static void sigo_log_write(unsigned int level, const char *tag, const char *fmt, ...) {
@@ -200,66 +167,6 @@ static void sigo_log_write(unsigned int level, const char *tag, const char *fmt,
     va_start(ap, fmt);
     sigo_log_writev(level, tag, fmt, ap);
     va_end(ap);
-}
-
-// PHY low-level hooks required by libphy.a.
-uint32_t __attribute__((section(".iram1"))) phy_enter_critical(void) {
-    return _sigo_phy_enter_critical();
-}
-
-void __attribute__((section(".iram1"))) phy_exit_critical(uint32_t level) {
-    _sigo_phy_exit_critical(level);
-}
-
-uint32_t __attribute__((section(".iram1"))) esp_dport_access_reg_read(uint32_t reg) {
-    return _sigo_phy_dport_reg_read(reg);
-}
-
-uint32_t __attribute__((section(".iram1"))) rtc_get_xtal(void) {
-    return _sigo_phy_rtc_get_xtal();
-}
-
-// Standard / ESP-IDF C runtime hooks called directly by libwpa_supplicant / libnet80211.
-void esp_fill_random(void *buf, size_t len) {
-    _sigo_fill_random(buf, (uint32_t)len);
-}
-
-uint32_t esp_random(void) {
-    return _sigo_random_u32();
-}
-
-int64_t esp_timer_get_time(void) {
-    return _sigo_timer_get_time_us();
-}
-
-esp_err_t esp_event_post(esp_event_base_t event_base, int32_t event_id, const void *event_data, size_t event_data_size, TickType_t ticks_to_wait) {
-    return _sigo_osi_event_post(event_base, event_id, (void *)event_data, event_data_size, ticks_to_wait);
-}
-
-void vTaskDelay(TickType_t ticks) {
-    _sigo_osi_task_delay(ticks);
-}
-
-int usleep(useconds_t us) {
-    uint32_t ms = (uint32_t)((us + 999) / 1000);
-    if (ms == 0) ms = 1;
-    _sigo_osi_task_delay(ms);
-    return 0;
-}
-
-unsigned int sleep(unsigned int seconds) {
-    _sigo_osi_task_delay((uint32_t)seconds * 1000U);
-    return 0;
-}
-
-int gettimeofday(struct timeval *tv, void *tz) {
-    (void)tz;
-    if (tv != NULL) {
-        int64_t us = _sigo_timer_get_time_us();
-        tv->tv_sec  = (time_t)(us / 1000000LL);
-        tv->tv_usec = (suseconds_t)(us % 1000000LL);
-    }
-    return 0;
 }
 
 esp_err_t esp_wifi_connect(void) {
@@ -280,86 +187,27 @@ esp_err_t ieee80211_ftm_attach(void) {
 }
 void ftm_initiator_cleanup(void) {}
 
-// ---------------------------------------------------------------------------
-// ESP32-C3 PHY Calibration & Initialization
-// ---------------------------------------------------------------------------
-
-extern void phy_bbpll_en_usb(bool en);
-extern void phy_init_flag(void);
-
-static const esp_phy_init_data_t sigo_phy_init_data_default = { {
-    0x00, 0x00, 0x50, 0x50, 0x50, 0x4c, 0x4c, 0x48,
-    0x4c, 0x48, 0x48, 0x44, 0x4a, 0x46, 0x46, 0x42,
-    0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-} };
-
-static esp_phy_calibration_data_t sigo_phy_cal_data;
-static uint32_t sigo_phy_dig_regs[21];
-static int      sigo_phy_ref_count = 0;
-static bool     sigo_phy_calibrated = false;
-static bool     sigo_phy_has_dig_backup = false;
-
-static void sigo_phy_enable(void) {
-    _sigo_osi_phy_enable_clock();
-    if (sigo_phy_ref_count == 0) {
-        if (sigo_phy_calibrated) {
-            phy_wakeup_init();
-            if (sigo_phy_has_dig_backup) {
-                phy_dig_reg_backup(false, sigo_phy_dig_regs);
-                sigo_phy_has_dig_backup = false;
-            }
-        } else {
-            phy_init_param_set(1);
-            phy_bbpll_en_usb(true);
-            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
-            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
-            sigo_phy_calibrated = true;
-        }
-    }
-    sigo_phy_ref_count++;
+// Wi-Fi PHY enable/disable wraps shared refcounted PHY calibration + Wi-Fi RX gate.
+static void sigo_wifi_phy_enable(void) {
+    sigo_shared_phy_enable();
     phy_wifi_enable_set(1);
 }
 
-static void sigo_phy_disable(void) {
+static void sigo_wifi_phy_disable(void) {
     phy_wifi_enable_set(0);
-    if (sigo_phy_ref_count > 0) {
-        sigo_phy_ref_count--;
-        if (sigo_phy_ref_count == 0) {
-            phy_dig_reg_backup(true, sigo_phy_dig_regs);
-            sigo_phy_has_dig_backup = true;
-            phy_close_rf();
-            phy_xpd_tsens();
-        }
-    }
-    _sigo_osi_phy_disable_clock();
+    sigo_shared_phy_disable();
 }
-
-static inline void _sigo_phy_init_flag_reset(void) {
-    sigo_phy_calibrated = false;
-    sigo_phy_has_dig_backup = false;
-    phy_init_flag();
-}
-
-// ---------------------------------------------------------------------------
-// OS Adapter Helper Callbacks & Function Tables
-// ---------------------------------------------------------------------------
 
 static bool sigo_env_is_chip(void) { return true; }
 static void sigo_noop_void(void) {}
 static int  sigo_phy_update_country_info(const char *country) { (void)country; return 0; }
+
+static int32_t __attribute__((section(".iram1"))) sigo_wifi_queue_send_from_isr(void *queue, void *item, void *hptw) {
+    if (hptw != NULL) {
+        *(int32_t *)hptw = 0;
+    }
+    return _sigo_osi_queue_send_from_isr(queue, item);
+}
 
 static uint32_t sigo_get_free_heap_size(void) {
     void *brk = sbrk(0);
@@ -398,64 +246,35 @@ static int  sigo_nvs_set_blob(uint32_t h, const char *k, const void *v, size_t l
 static int  sigo_nvs_get_blob(uint32_t h, const char *k, void *v, size_t *l)      { (void)h;(void)k;(void)v;(void)l; return -1; }
 static int  sigo_nvs_erase_key(uint32_t h, const char *k) { (void)h;(void)k; return -1; }
 
-// Coexistence wrappers (libcoexist.a).
+// Coexistence wrappers (libcoexist.a via internal/radio).
 extern int      coex_init(void);
 extern void     coex_deinit(void);
-extern esp_err_t coex_pre_init(void);
 extern esp_err_t coex_enable(void);
 extern void     coex_disable(void);
 extern uint32_t coex_status_get(uint8_t bitmap);
 extern int      coex_wifi_request(uint32_t event, uint32_t latency, uint32_t duration);
 extern int      coex_wifi_release(uint32_t event);
 extern int      coex_wifi_channel_set(uint8_t primary, uint8_t secondary);
+extern int      coex_pti_get(uint32_t event, uint8_t *pti);
 extern int      coex_schm_flexible_period_set(uint8_t period);
 extern uint8_t  coex_schm_flexible_period_get(void);
 
+static int sigo_coex_init_wrap(void) { return (int)sigo_shared_coex_init(); }
 static void sigo_coex_condition_set(uint32_t type, bool dissatisfy) { (void)type; (void)dissatisfy; }
 static int sigo_coex_enable_wrap(void) { return (int)coex_enable(); }
 static uint32_t sigo_coex_status_get_wrap(void) { return coex_status_get(1); }
 static int sigo_coex_schm_register_cb_wrap(int type, int (*cb)(int)) {
     return coex_schm_register_callback((coex_schm_callback_type_t)type, (void *)cb);
 }
-static int sigo_coex_debug_matrix_init(int evt, int sig, bool rev) {
-    (void)evt; (void)sig; (void)rev;
-    return ESP_ERR_NOT_SUPPORTED;
-}
-static int sigo_coex_xtal_freq_get(void) {
-    return (int)_sigo_phy_rtc_get_xtal();
-}
-
-static coex_adapter_funcs_t sigo_coex_adapter_funcs = {
-    ._version              = COEX_ADAPTER_VERSION,
-    ._task_yield_from_isr  = _sigo_osi_task_yield_from_isr,
-    ._semphr_create        = _sigo_osi_semphr_create,
-    ._semphr_delete        = _sigo_osi_semphr_delete,
-    ._semphr_take_from_isr = _sigo_osi_semphr_take_from_isr,
-    ._semphr_give_from_isr = _sigo_osi_semphr_give_from_isr,
-    ._semphr_take          = _sigo_osi_semphr_take,
-    ._semphr_give          = _sigo_osi_semphr_give,
-    ._is_in_isr            = _sigo_osi_is_in_isr,
-    ._malloc_internal      = _sigo_osi_malloc,
-    ._free                 = _sigo_osi_free,
-    ._esp_timer_get_time   = _sigo_timer_get_time_us,
-    ._env_is_chip          = sigo_env_is_chip,
-    ._timer_disarm         = _sigo_osi_timer_disarm,
-    ._timer_done           = _sigo_osi_timer_done,
-    ._timer_setfn          = _sigo_osi_timer_setfn,
-    ._timer_arm_us         = _sigo_osi_timer_arm_us,
-    ._debug_matrix_init    = sigo_coex_debug_matrix_init,
-    ._xtal_freq_get        = sigo_coex_xtal_freq_get,
-    ._magic                = COEX_ADAPTER_MAGIC,
-};
 
 wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._version                                 = ESP_WIFI_OS_ADAPTER_VERSION,
     ._env_is_chip                             = sigo_env_is_chip,
-    ._set_intr                                = _sigo_osi_set_intr,
-    ._clear_intr                              = _sigo_osi_clear_intr,
-    ._set_isr                                 = _sigo_osi_set_isr,
-    ._ints_on                                 = _sigo_osi_ints_on,
-    ._ints_off                                = _sigo_osi_ints_off,
+    ._set_intr                                = _sigo_wifi_set_intr,
+    ._clear_intr                              = _sigo_wifi_clear_intr,
+    ._set_isr                                 = _sigo_wifi_set_isr,
+    ._ints_on                                 = _sigo_wifi_ints_on,
+    ._ints_off                                = _sigo_wifi_ints_off,
     ._is_from_isr                             = _sigo_osi_is_from_isr,
     ._spin_lock_create                        = _sigo_osi_spin_lock_create,
     ._spin_lock_delete                        = _sigo_osi_spin_lock_delete,
@@ -475,7 +294,7 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._queue_create                            = _sigo_osi_queue_create,
     ._queue_delete                            = _sigo_osi_queue_delete,
     ._queue_send                              = _sigo_osi_queue_send,
-    ._queue_send_from_isr                     = _sigo_osi_queue_send_from_isr,
+    ._queue_send_from_isr                     = sigo_wifi_queue_send_from_isr,
     ._queue_send_to_back                      = _sigo_osi_queue_send_to_back,
     ._queue_send_to_front                     = _sigo_osi_queue_send_to_front,
     ._queue_recv                              = _sigo_osi_queue_recv,
@@ -501,8 +320,8 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._dport_access_stall_other_cpu_end_wrap   = sigo_noop_void,
     ._wifi_pm_sleep_lock_acquire              = sigo_noop_void,
     ._wifi_pm_sleep_lock_release              = sigo_noop_void,
-    ._phy_disable                             = sigo_phy_disable,
-    ._phy_enable                              = sigo_phy_enable,
+    ._phy_disable                             = sigo_wifi_phy_disable,
+    ._phy_enable                              = sigo_wifi_phy_enable,
     ._phy_update_country_info                 = sigo_phy_update_country_info,
     ._read_mac                                = _sigo_osi_read_mac,
     ._timer_arm                               = _sigo_osi_timer_arm,
@@ -545,7 +364,7 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._wifi_zalloc                             = _sigo_osi_zalloc,
     ._wifi_create_queue                       = _sigo_osi_wifi_create_queue,
     ._wifi_delete_queue                       = _sigo_osi_wifi_delete_queue,
-    ._coex_init                               = coex_init,
+    ._coex_init                               = sigo_coex_init_wrap,
     ._coex_deinit                             = coex_deinit,
     ._coex_enable                             = sigo_coex_enable_wrap,
     ._coex_disable                            = coex_disable,
@@ -571,36 +390,15 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._magic                                   = ESP_WIFI_OS_ADAPTER_MAGIC,
 };
 
-// ---------------------------------------------------------------------------
-// C Helpers Callable from Go
-// ---------------------------------------------------------------------------
-
-static inline void __attribute__((section(".iram1"))) _sigo_call_isr(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-
-static inline void _sigo_call_task(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-
-static inline void _sigo_call_timer(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-
 static wifi_init_config_t sigo_wifi_cfg;
 
 static inline int32_t _sigo_wifi_init_all(int32_t static_rx, int32_t dynamic_rx, int32_t dynamic_tx, int32_t rx_ba_win, int32_t debug) {
-    sigo_wifi_debug_enabled = (int)debug;
     if (debug) {
         esp_wifi_internal_set_log_level(WIFI_LOG_INFO);
     }
 
-    esp_err_t err = esp_coex_adapter_register(&sigo_coex_adapter_funcs);
-    if (err != ESP_OK) return (int32_t)err;
-    err = coex_pre_init();
-    if (err != ESP_OK) return (int32_t)err;
-    err = coex_init();
-    if (err != ESP_OK) return (int32_t)err;
+    int32_t rc = sigo_shared_coex_init();
+    if (rc != 0) return rc;
 
     memset(&sigo_wifi_cfg, 0, sizeof(sigo_wifi_cfg));
     sigo_wifi_cfg.osi_funcs              = &g_wifi_osi_funcs;
@@ -623,7 +421,7 @@ static inline int32_t _sigo_wifi_init_all(int32_t static_rx, int32_t dynamic_rx,
     sigo_wifi_cfg.wifi_task_core_id      = 0;
     sigo_wifi_cfg.beacon_max_len         = WIFI_SOFTAP_BEACON_MAX_LEN;
     sigo_wifi_cfg.mgmt_sbuf_num          = WIFI_MGMT_SBUF_NUM;
-    sigo_wifi_cfg.feature_caps           = g_wifi_feature_caps;
+    sigo_wifi_cfg.feature_caps           = g_wifi_feature_caps & ~(CONFIG_FEATURE_FTM_INITIATOR_BIT | CONFIG_FEATURE_FTM_RESPONDER_BIT);
     sigo_wifi_cfg.sta_disconnected_pm    = false;
     sigo_wifi_cfg.espnow_max_encrypt_num = CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM;
     sigo_wifi_cfg.tx_hetb_queue_num      = 3;
@@ -632,7 +430,7 @@ static inline int32_t _sigo_wifi_init_all(int32_t static_rx, int32_t dynamic_rx,
     sigo_wifi_cfg.rmac_auto_reset_int    = 0;
     sigo_wifi_cfg.magic                  = WIFI_INIT_CONFIG_MAGIC;
 
-    err = esp_wifi_init_internal(&sigo_wifi_cfg);
+    esp_err_t err = esp_wifi_init_internal(&sigo_wifi_cfg);
     if (err != ESP_OK) return (int32_t)err;
 
     err = esp_wifi_set_mode(WIFI_MODE_NULL);
@@ -657,8 +455,6 @@ static inline int32_t _sigo_wifi_deinit_all(void) {
     esp_wifi_stop();
     esp_wifi_deinit_internal();
     esp_supplicant_deinit();
-    coex_disable();
-    coex_deinit();
     return 0;
 }
 
@@ -671,6 +467,18 @@ static inline int32_t _sigo_wifi_get_mode(int32_t *mode_out) {
     esp_err_t err = esp_wifi_get_mode(&m);
     if (mode_out != NULL) *mode_out = (int32_t)m;
     return (int32_t)err;
+}
+
+static inline int32_t _sigo_wifi_reg_rxcbs(bool sta, bool ap) {
+    if (sta) {
+        esp_err_t err = esp_wifi_internal_reg_rxcb(WIFI_IF_STA, (wifi_rxcb_t)_sigo_wifi_rx_sta);
+        if (err != ESP_OK) return (int32_t)err;
+    }
+    if (ap) {
+        esp_err_t err = esp_wifi_internal_reg_rxcb(WIFI_IF_AP, (wifi_rxcb_t)_sigo_wifi_rx_ap);
+        if (err != ESP_OK) return (int32_t)err;
+    }
+    return 0;
 }
 
 static inline int32_t _sigo_wifi_start(void) {
@@ -822,7 +630,7 @@ static inline int32_t _sigo_wifi_set_ap_config(const uint8_t *ssid, uint32_t ssi
     cfg.ap.pairwise_cipher  = WIFI_CIPHER_TYPE_CCMP;
     cfg.ap.ftm_responder    = false;
     cfg.ap.pmf_cfg.capable  = true;
-    cfg.ap.pmf_cfg.required = false;
+    cfg.ap.pmf_cfg.required = (authmode == WIFI_AUTH_WPA3_PSK);
     cfg.ap.csa_count        = 3;
     cfg.ap.dtim_period      = dtim_period;
 
@@ -883,23 +691,6 @@ import "C"
 
 import "unsafe"
 
-func cPhyInitFlagReset() {
-	C._sigo_phy_init_flag_reset()
-}
-
-//sigo:section .iram1
-func cCallISR(fn, arg unsafe.Pointer) {
-	C._sigo_call_isr(fn, arg)
-}
-
-func cCallTask(fn, arg unsafe.Pointer) {
-	C._sigo_call_task(fn, arg)
-}
-
-func cCallTimer(fn, arg unsafe.Pointer) {
-	C._sigo_call_timer(fn, arg)
-}
-
 func cWifiInitAll(staticRx, dynamicRx, dynamicTx, rxBaWin, debug int32) int32 {
 	return int32(C._sigo_wifi_init_all(C.int32_t(staticRx), C.int32_t(dynamicRx), C.int32_t(dynamicTx), C.int32_t(rxBaWin), C.int32_t(debug)))
 }
@@ -916,6 +707,10 @@ func cWifiGetMode() (int32, int32) {
 	var m int32
 	rc := int32(C._sigo_wifi_get_mode(&m))
 	return m, rc
+}
+
+func cWifiRegRxcbs(sta, ap bool) int32 {
+	return int32(C._sigo_wifi_reg_rxcbs(C.bool(sta), C.bool(ap)))
 }
 
 func cWifiStart() int32 {

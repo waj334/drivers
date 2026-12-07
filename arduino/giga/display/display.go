@@ -194,7 +194,7 @@ func (g *GigaDisplay) Reset() error {
 	}
 
 	g.ResetPin.SetOutputMode(pin.PushPull)
-	g.ResetPin.SetPullMode(pin.NoPull)
+	g.ResetPin.SetPullMode(pin.PullNone)
 	g.ResetPin.SetSpeedMode(pin.LowSpeed)
 	g.ResetPin.SetMode(pin.Output)
 
@@ -232,7 +232,7 @@ func (g *GigaDisplay) SetBacklight(percent uint8) error {
 	}
 
 	g.BacklightPin.SetOutputMode(pin.PushPull)
-	g.BacklightPin.SetPullMode(pin.NoPull)
+	g.BacklightPin.SetPullMode(pin.PullNone)
 	g.BacklightPin.SetSpeedMode(pin.LowSpeed)
 	g.BacklightPin.SetMode(pin.Output)
 

@@ -1,6 +1,6 @@
 //go:build esp32c3
 
-package wifi
+package radio
 
 import (
 	"event"
@@ -18,14 +18,29 @@ const (
 
 	maxThreads     = 32
 	maxWaiters     = 16
-	maxSemaphores  = 96
+	maxSemaphores  = 128
 	maxMutexes     = 64
-	maxQueues      = 32
+	maxQueues      = 48
 	maxEventGroups = 16
 	maxTimers      = 64
-	maxTasks       = 8
-	maxNVSEntries  = 32
+	maxTasks       = 12
 )
+
+// EventHandler processes esp_event_post callbacks emitted by Wi-Fi / supplicant.
+type EventHandler func(eventBase unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr)
+
+var eventHandler atomic.Pointer[EventHandler]
+
+// SetEventHandler registers (or clears, when fn == nil) the callback invoked by
+// esp_event_post.
+func SetEventHandler(fn EventHandler) {
+	if fn == nil {
+		eventHandler.Store(nil)
+		return
+	}
+	h := fn
+	eventHandler.Store(&h)
+}
 
 // Runtime hooks exported by SiGo's runtime package.
 //
@@ -42,9 +57,6 @@ func runtimeCFree(ptr unsafe.Pointer)
 //
 //sigo:extern cMalloc malloc
 func cMalloc(size uintptr) unsafe.Pointer
-
-//sigo:extern cCalloc calloc
-func cCalloc(nmemb, size uintptr) unsafe.Pointer
 
 //sigo:extern cRealloc realloc
 func cRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer
@@ -198,14 +210,12 @@ func currentThreadSlotLocked() uint8 {
 			return i
 		}
 	}
-	// Allocate a blank slot first.
 	for i := uint8(0); i < maxThreads; i++ {
 		if threadTable[i].g == 0 {
 			threadTable[i].g = g
 			return i
 		}
 	}
-	// Recycle a slot from an exited/idle goroutine that is not parked.
 	for i := uint8(0); i < maxThreads; i++ {
 		if !threadTable[i].waiting {
 			threadTable[i].g = g
@@ -215,7 +225,7 @@ func currentThreadSlotLocked() uint8 {
 			return i
 		}
 	}
-	panic("esp32/wifi: thread table exhausted")
+	panic("esp32/radio: thread table exhausted")
 }
 
 func allocSemLocked(max, init uint32) uintptr {
@@ -232,45 +242,16 @@ func allocSemLocked(max, init uint32) uintptr {
 			return id
 		}
 	}
-	panic("esp32/wifi: semaphore table exhausted")
+	panic("esp32/radio: semaphore table exhausted")
 }
 
 // ---------------------------------------------------------------------------
 // Interrupts & Critical Sections
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiSetIntr _sigo_osi_set_intr
-func sigoOsiSetIntr(cpuNo int32, intrSource, intrNum uint32, intrPrio int32) {
-	// Interrupt routing to CPU lineDevices is handled by esp32c3's intmatrix
-	// when enableWifiISR() enables WIFI_MAC (0) and WIFI_PWR (2).
-}
-
-//sigo:export sigoOsiClearIntr _sigo_osi_clear_intr
-func sigoOsiClearIntr(intrSource, intrNum uint32) {}
-
-//sigo:export sigoOsiSetISR _sigo_osi_set_isr
-func sigoOsiSetISR(n int32, fn, arg unsafe.Pointer) {
-	state := rv32.DisableInterrupts()
-	wifiISRFunc = fn
-	wifiISRArg = arg
-	rv32.EnableInterrupts(state)
-	enableWifiISR()
-}
-
-//sigo:export sigoOsiIntsOn _sigo_osi_ints_on
 //sigo:section .iram1
-func sigoOsiIntsOn(mask uint32) {
-	if mask != 0 {
-		enableWifiISR()
-	}
-}
-
-//sigo:export sigoOsiIntsOff _sigo_osi_ints_off
-//sigo:section .iram1
-func sigoOsiIntsOff(mask uint32) {
-	if mask != 0 {
-		disableWifiISR()
-	}
+func inAtomicContext() bool {
+	return rv32.InInterrupt() || rv32.InterruptState() != 0
 }
 
 //sigo:export sigoOsiIsFromISR _sigo_osi_is_from_isr
@@ -313,10 +294,20 @@ func sigoOsiWifiIntRestore(mux unsafe.Pointer, tmp uint32) {
 	rv32.EnableInterrupts(tmp)
 }
 
+//sigo:export sigoOsiTaskYield _sigo_osi_task_yield
+//sigo:section .iram1
+func sigoOsiTaskYield() {
+	if !inAtomicContext() {
+		runtime.Gosched()
+	}
+}
+
 //sigo:export sigoOsiTaskYieldFromISR _sigo_osi_task_yield_from_isr
 //sigo:section .iram1
 func sigoOsiTaskYieldFromISR() {
-	runtime.Gosched()
+	if !inAtomicContext() {
+		runtime.Gosched()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +351,7 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 		rv32.EnableInterrupts(state)
 		return 1
 	}
-	if blockTimeTick == 0 || rv32.InInterrupt() {
+	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
 		rv32.EnableInterrupts(state)
 		return 0
 	}
@@ -373,8 +364,6 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 	rv32.EnableInterrupts(state)
 
 	ts.ev.Clear()
-	// Re-check granted after Clear in case an ISR signalled between
-	// EnableInterrupts and Clear.
 	state = rv32.DisableInterrupts()
 	alreadyGranted := ts.granted
 	rv32.EnableInterrupts(state)
@@ -429,7 +418,7 @@ func sigoOsiSemphrGive(semphr unsafe.Pointer) int32 {
 
 //sigo:export sigoOsiSemphrTakeFromISR _sigo_osi_semphr_take_from_isr
 //sigo:section .iram1
-func sigoOsiSemphrTakeFromISR(semphr, hptw unsafe.Pointer) int32 {
+func sigoOsiSemphrTakeFromISR(semphr unsafe.Pointer) int32 {
 	id := uintptr(semphr)
 	if id == 0 || id >= maxSemaphores {
 		return 0
@@ -442,20 +431,13 @@ func sigoOsiSemphrTakeFromISR(semphr, hptw unsafe.Pointer) int32 {
 		ok = 1
 	}
 	rv32.EnableInterrupts(state)
-	if hptw != nil {
-		*(*int32)(hptw) = 0
-	}
 	return ok
 }
 
 //sigo:export sigoOsiSemphrGiveFromISR _sigo_osi_semphr_give_from_isr
 //sigo:section .iram1
-func sigoOsiSemphrGiveFromISR(semphr, hptw unsafe.Pointer) int32 {
-	res := sigoOsiSemphrGive(semphr)
-	if hptw != nil && res != 0 {
-		*(*int32)(hptw) = 1
-	}
-	return res
+func sigoOsiSemphrGiveFromISR(semphr unsafe.Pointer) int32 {
+	return sigoOsiSemphrGive(semphr)
 }
 
 //sigo:export sigoOsiWifiThreadSemphrGet _sigo_osi_wifi_thread_semphr_get
@@ -488,7 +470,7 @@ func createMutex(recursive bool) unsafe.Pointer {
 		}
 	}
 	rv32.EnableInterrupts(state)
-	panic("esp32/wifi: mutex table exhausted")
+	panic("esp32/radio: mutex table exhausted")
 }
 
 //sigo:export sigoOsiMutexCreate _sigo_osi_mutex_create
@@ -536,6 +518,10 @@ func sigoOsiMutexLock(mutex unsafe.Pointer) int32 {
 		m.depth++
 		rv32.EnableInterrupts(state)
 		return 1
+	}
+	if state != 0 || rv32.InInterrupt() {
+		rv32.EnableInterrupts(state)
+		return 0
 	}
 
 	tid := currentThreadSlotLocked()
@@ -629,7 +615,7 @@ func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 	if storage != nil {
 		sigoOsiFree(storage)
 	}
-	panic("esp32/wifi: queue table exhausted")
+	panic("esp32/radio: queue table exhausted")
 }
 
 //sigo:export sigoOsiQueueDelete _sigo_osi_queue_delete
@@ -651,6 +637,7 @@ func (q *queueSlot) slotPtr(idx uint32) unsafe.Pointer {
 	return unsafe.Add(q.storage, uintptr(idx*q.itemSize))
 }
 
+//sigo:section .iram1
 func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front bool) int32 {
 	id := uintptr(queue)
 	if id == 0 || id >= maxQueues {
@@ -664,7 +651,6 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 		return 0
 	}
 
-	// Direct handoff if a receiver is already waiting (queue is empty).
 	if rxTid, ok := q.rxWaiters.pop(); ok {
 		dst := threadTable[rxTid].itemPtr
 		if dst != nil && item != nil && q.itemSize > 0 {
@@ -698,7 +684,7 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 		return 1
 	}
 
-	if blockTimeTick == 0 || rv32.InInterrupt() {
+	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
 		rv32.EnableInterrupts(state)
 		return 0
 	}
@@ -754,15 +740,12 @@ func sigoOsiQueueSendToFront(queue, item unsafe.Pointer, blockTimeTick uint32) i
 
 //sigo:export sigoOsiQueueSendFromISR _sigo_osi_queue_send_from_isr
 //sigo:section .iram1
-func sigoOsiQueueSendFromISR(queue, item, hptw unsafe.Pointer) int32 {
-	res := queueSendCommon(queue, item, 0, false)
-	if hptw != nil && res != 0 {
-		*(*int32)(hptw) = 1
-	}
-	return res
+func sigoOsiQueueSendFromISR(queue, item unsafe.Pointer) int32 {
+	return queueSendCommon(queue, item, 0, false)
 }
 
 //sigo:export sigoOsiQueueRecv _sigo_osi_queue_recv
+//sigo:section .iram1
 func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	id := uintptr(queue)
 	if id == 0 || id >= maxQueues {
@@ -783,7 +766,6 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 		q.head = (q.head + 1) % q.cap
 		q.count--
 
-		// If a sender was blocked waiting for space, copy its item now.
 		if txTid, ok := q.txWaiters.pop(); ok {
 			tx := &threadTable[txTid]
 			var dstIdx uint32
@@ -813,7 +795,7 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 		return 1
 	}
 
-	if blockTimeTick == 0 || rv32.InInterrupt() {
+	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
 		rv32.EnableInterrupts(state)
 		return 0
 	}
@@ -851,6 +833,12 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	return 0
 }
 
+//sigo:export sigoOsiQueueRecvFromISR _sigo_osi_queue_recv_from_isr
+//sigo:section .iram1
+func sigoOsiQueueRecvFromISR(queue, item unsafe.Pointer) int32 {
+	return sigoOsiQueueRecv(queue, item, 0)
+}
+
 //sigo:export sigoOsiQueueMsgWaiting _sigo_osi_queue_msg_waiting
 //sigo:section .iram1
 func sigoOsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
@@ -864,16 +852,12 @@ func sigoOsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
 	return n
 }
 
-// wifi_create_queue returns a pointer to wifi_static_queue_t whose first word
-// is the QueueHandle_t passed back into queue_send / queue_recv.
-//
 //sigo:export sigoOsiWifiCreateQueue _sigo_osi_wifi_create_queue
 func sigoOsiWifiCreateQueue(queueLen, itemSize int32) unsafe.Pointer {
 	q := sigoOsiQueueCreate(uint32(queueLen), uint32(itemSize))
 	if q == nil {
 		return nil
 	}
-	// sizeof(wifi_static_queue_t) == 2 * sizeof(void*) == 8 bytes on rv32.
 	box := sigoOsiCalloc(2, unsafe.Sizeof(uintptr(0)))
 	if box == nil {
 		sigoOsiQueueDelete(q)
@@ -909,7 +893,7 @@ func sigoOsiEventGroupCreate() unsafe.Pointer {
 		}
 	}
 	rv32.EnableInterrupts(state)
-	panic("esp32/wifi: event group table exhausted")
+	panic("esp32/radio: event group table exhausted")
 }
 
 //sigo:export sigoOsiEventGroupDelete _sigo_osi_event_group_delete
@@ -1003,7 +987,7 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 		rv32.EnableInterrupts(state)
 		return res
 	}
-	if blockTimeTick == 0 || rv32.InInterrupt() {
+	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
 		res := e.bits
 		rv32.EnableInterrupts(state)
 		return res
@@ -1047,7 +1031,6 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 }
 
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
 // GC-Cooperative Heap Allocators
 // ---------------------------------------------------------------------------
 
@@ -1057,7 +1040,7 @@ func sigoOsiMalloc(size uintptr) unsafe.Pointer {
 	if size == 0 {
 		size = 1
 	}
-	if rv32.InInterrupt() {
+	if inAtomicContext() {
 		return cMalloc(size)
 	}
 	return runtimeCCalloc(1, size)
@@ -1070,7 +1053,7 @@ func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
 	if total == 0 {
 		total = 1
 	}
-	if rv32.InInterrupt() {
+	if inAtomicContext() {
 		p := cMalloc(total)
 		if p != nil {
 			cMemset(p, 0, total)
@@ -1096,7 +1079,7 @@ func sigoOsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 		return nil
 	}
 	p := cRealloc(ptr, size)
-	if p == nil && !rv32.InInterrupt() {
+	if p == nil && !inAtomicContext() {
 		runtime.GC()
 		p = cRealloc(ptr, size)
 	}
@@ -1109,7 +1092,7 @@ func sigoOsiFree(ptr unsafe.Pointer) {
 	if ptr == nil {
 		return
 	}
-	if rv32.InInterrupt() {
+	if inAtomicContext() {
 		cFree(ptr)
 		return
 	}
@@ -1120,8 +1103,8 @@ func sigoOsiFree(ptr unsafe.Pointer) {
 // Tasks (Goroutines)
 // ---------------------------------------------------------------------------
 
-//sigo:stacksize 12288
-func runWifiTask(slotIdx uintptr) {
+//sigo:stacksize 16384
+func runRadioTask(slotIdx uintptr) {
 	state := rv32.DisableInterrupts()
 	fn := taskTable[slotIdx].fn
 	param := taskTable[slotIdx].param
@@ -1129,7 +1112,7 @@ func runWifiTask(slotIdx uintptr) {
 	rv32.EnableInterrupts(state)
 
 	if fn != nil {
-		cCallTask(fn, param)
+		cRadioCallTask(fn, param)
 	}
 
 	state = rv32.DisableInterrupts()
@@ -1161,8 +1144,8 @@ func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, p
 		*(*uintptr)(taskHandle) = slot
 	}
 
-	//sigo:stacksize 12288
-	go runWifiTask(slot)
+	//sigo:stacksize 16384
+	go runRadioTask(slot)
 	for {
 		state := rv32.DisableInterrupts()
 		started := !taskTable[slot].inUse || taskTable[slot].g != 0
@@ -1245,7 +1228,6 @@ func sigoOsiTaskGetMaxPrio() int32 {
 // High-Resolution ETS Timers
 // ---------------------------------------------------------------------------
 
-// etsTimerC matches struct ets_timer in ESP-IDF's esp_private headers.
 type etsTimerC struct {
 	next   unsafe.Pointer
 	expire uint32
@@ -1296,7 +1278,7 @@ func timerLoop() {
 		rv32.EnableInterrupts(state)
 
 		if fireFn != nil {
-			cCallTimer(fireFn, fireArg)
+			cRadioCallTimer(fireFn, fireArg)
 			continue
 		}
 
@@ -1307,7 +1289,6 @@ func timerLoop() {
 
 		d := time.Duration(waitUs) * time.Microsecond
 		if d < time.Millisecond {
-			// Sub-millisecond timer: busy-yield briefly or wait 1 ms tick.
 			if waitUs <= 250 {
 				esp32c3.DelayMicros(uint32(waitUs))
 				continue
@@ -1355,7 +1336,7 @@ func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 		}
 		if id == 0 {
 			rv32.EnableInterrupts(state)
-			panic("esp32/wifi: timer table exhausted")
+			panic("esp32/radio: timer table exhausted")
 		}
 	}
 	timerTable[id] = timerSlot{
@@ -1432,7 +1413,7 @@ func sigoOsiTimerDone(ptimer unsafe.Pointer) {
 }
 
 // ---------------------------------------------------------------------------
-// Radio / MAC / Clock / NVS / Time / Event Callbacks
+// Radio / MAC / Clock / Time / Event Callbacks
 // ---------------------------------------------------------------------------
 
 //sigo:export sigoOsiReadMac _sigo_osi_read_mac
@@ -1440,7 +1421,7 @@ func sigoOsiReadMac(macOut unsafe.Pointer, ifType uint32) int32 {
 	if macOut == nil {
 		return -1
 	}
-	mac, ok := interfaceMAC(ifType)
+	mac, ok := InterfaceMAC(ifType)
 	if !ok {
 		return -1
 	}
@@ -1451,7 +1432,7 @@ func sigoOsiReadMac(macOut unsafe.Pointer, ifType uint32) int32 {
 
 //sigo:export sigoOsiWifiResetMac _sigo_osi_wifi_reset_mac
 func sigoOsiWifiResetMac() {
-	resetWifiMAC()
+	ResetWifiMAC()
 }
 
 //sigo:export sigoOsiWifiClockEnable _sigo_osi_wifi_clock_enable
@@ -1462,7 +1443,7 @@ func sigoOsiWifiClockDisable() {}
 
 //sigo:export sigoOsiSlowclkCalGet _sigo_osi_slowclk_cal_get
 func sigoOsiSlowclkCalGet() uint32 {
-	return slowclkCalGet()
+	return SlowclkCalGet()
 }
 
 //sigo:export sigoOsiLogTimestamp _sigo_osi_log_timestamp
@@ -1472,16 +1453,20 @@ func sigoOsiLogTimestamp() uint32 {
 
 //sigo:export sigoOsiPhyEnableClock _sigo_osi_phy_enable_clock
 func sigoOsiPhyEnableClock() {
-	enablePhyClock()
+	EnablePhyClock()
 }
 
 //sigo:export sigoOsiPhyDisableClock _sigo_osi_phy_disable_clock
 func sigoOsiPhyDisableClock() {
-	disablePhyClock()
+	DisablePhyClock()
 }
 
 //sigo:export sigoOsiEventPost _sigo_osi_event_post
 func sigoOsiEventPost(eventBase unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr, ticksToWait uint32) int32 {
-	handleWifiEvent(eventID, eventData, eventDataSize)
+	h := eventHandler.Load()
+	if h == nil {
+		return -1
+	}
+	(*h)(eventBase, eventID, eventData, eventDataSize)
 	return 0
 }

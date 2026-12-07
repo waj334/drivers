@@ -58,7 +58,7 @@ func (d *Device[SPIT, PinT, CacheT]) hifInitLocked() error {
 func (d *Device[SPIT, PinT, CacheT]) InitDownload() error {
 	d.pollMutex.Lock()
 	if !d.disableIRQ {
-		d.irq.SetInterrupt(d.irqMode, nil)
+		d.irq.SetInterrupt(irqMode, nil)
 	}
 	if !d.disableResetPins {
 		d.hardwareResetPulse()
