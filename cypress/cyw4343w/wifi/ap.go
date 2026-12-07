@@ -3,7 +3,7 @@ package wifi
 import (
 	"cache"
 	"encoding/binary"
-	"net"
+	"net/device"
 	"time"
 )
 
@@ -45,7 +45,7 @@ type APConfig struct {
 }
 
 // AccessPoint controls the soft AP running on the secondary interface. It
-// implements net.NetDevice so it can be registered with the network stack
+// implements device.NetDevice so it can be registered with the network stack
 // alongside the station interface.
 type AccessPoint[BusT Bus, CacheT cache.CacheOps] struct {
 	c   *Cyw4343w[BusT, CacheT]
@@ -80,7 +80,7 @@ func (a *AccessPoint[BusT, CacheT]) MACAddress() ([6]byte, error) {
 
 // SetRxCallback registers the receive callback for frames arriving on the AP
 // interface. The same rules as Cyw4343w.SetRxCallback apply.
-func (a *AccessPoint[BusT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
+func (a *AccessPoint[BusT, CacheT]) SetRxCallback(fn func(frame device.RxFrame)) {
 	a.c.ifaces[apInterface].rxCallback = fn
 }
 

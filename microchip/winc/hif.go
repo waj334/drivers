@@ -2,7 +2,7 @@ package winc
 
 import (
 	"encoding/binary"
-	"net"
+	"net/device"
 	"time"
 )
 
@@ -376,12 +376,18 @@ func (d *Device[SPIT, PinT, CacheT]) hwChipWakeLocked() error {
 }
 
 func (d *Device[SPIT, PinT, CacheT]) chipSleepCancelLocked() {
+	if d.rxDone != 0 {
+		return
+	}
 	if d.chipSleepCnt > 0 {
 		d.chipSleepCnt--
 	}
 }
 
 func (d *Device[SPIT, PinT, CacheT]) chipSleepLocked() error {
+	if d.rxDone != 0 {
+		return nil
+	}
 	if d.chipSleepCnt > 0 {
 		d.chipSleepCnt--
 	}
@@ -635,17 +641,18 @@ func (d *Device[SPIT, PinT, CacheT]) poll() error {
 }
 
 type deferredCallback struct {
-	hasRx   bool
-	rxFrame net.RxFrame
-	rxCb    func(frame net.RxFrame)
-	hasLink bool
-	linkUp  bool
-	linkCb  func(up bool)
+	hasRx     bool
+	rxFrame   device.RxFrame
+	rxCb      func(frame device.RxFrame)
+	hasLink   bool
+	linkUp    bool
+	linkCb    func(up bool)
+	notifyNet bool
 }
 
 func (d *Device[SPIT, PinT, CacheT]) pollOne() (bool, error) {
 	d.hifMutex.Lock()
-	if !d.initialized {
+	if !d.initialized || d.rxHeld {
 		d.hifMutex.Unlock()
 		return false, nil
 	}
@@ -724,15 +731,19 @@ func (d *Device[SPIT, PinT, CacheT]) pollOne() (bool, error) {
 
 	if group == GroupWIFI {
 		err = d.handleWifiPacketLocked(opcode, payloadLen, payloadAddr)
+	} else if group == GroupIP {
+		err = d.handleIPPacketLocked(opcode, payloadLen, payloadAddr)
 	}
 
-	if d.rxDone != 0 {
-		if rerr := d.setRxDoneLocked(); err == nil && rerr != nil {
-			err = rerr
+	if !d.rxHeld {
+		if d.rxDone != 0 {
+			if rerr := d.setRxDoneLocked(); err == nil && rerr != nil {
+				err = rerr
+			}
 		}
-	}
-	if serr := d.chipSleepLocked(); err == nil && serr != nil {
-		err = serr
+		if serr := d.chipSleepLocked(); err == nil && serr != nil {
+			err = serr
+		}
 	}
 
 	hasLink := d.pollCb.hasLink
@@ -741,12 +752,16 @@ func (d *Device[SPIT, PinT, CacheT]) pollOne() (bool, error) {
 	hasRx := d.pollCb.hasRx
 	rxCb := d.pollCb.rxCb
 	rxFrame := d.pollCb.rxFrame
+	notifyNet := d.pollCb.notifyNet
 	d.pollCb = deferredCallback{}
 
 	// Release hifMutex before invoking user callbacks so callbacks can safely
 	// enqueue work or trigger SendEthernet without lock contention or deadlock.
 	d.hifMutex.Unlock()
 
+	if notifyNet {
+		netNotify()
+	}
 	if hasLink && linkCb != nil {
 		linkCb(linkUp)
 	}

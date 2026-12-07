@@ -6,7 +6,7 @@ import (
 	"context"
 	"event"
 	"fmt"
-	"net"
+	"net/device"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,8 +77,8 @@ func mapEspErr(rc int32) error {
 
 var activeDevice atomic.Pointer[Device]
 
-// Device controls the ESP32-C3 Wi-Fi subsystem and implements net.NetDevice
-// for the station interface. Use APDevice() to obtain a net.NetDevice for the
+// Device controls the ESP32-C3 Wi-Fi subsystem and implements device.NetDevice
+// for the station interface. Use APDevice() to obtain a device.NetDevice for the
 // SoftAP interface.
 type Device struct {
 	cfg Config
@@ -104,8 +104,8 @@ type Device struct {
 	staStateEv event.Event
 	txDoneEv   event.Event
 
-	staRxCb atomic.Pointer[func(net.RxFrame)]
-	apRxCb  atomic.Pointer[func(net.RxFrame)]
+	staRxCb atomic.Pointer[func(device.RxFrame)]
+	apRxCb  atomic.Pointer[func(device.RxFrame)]
 
 	rxRing    [rxQueueCap]rxQueuedFrame
 	rxHead    uint8
@@ -117,13 +117,13 @@ type Device struct {
 	apDev apNetDevice
 }
 
-var _ net.NetDevice = (*Device)(nil)
+var _ device.NetDevice = (*Device)(nil)
 
 type apNetDevice struct {
 	d *Device
 }
 
-var _ net.NetDevice = (*apNetDevice)(nil)
+var _ device.NetDevice = (*apNetDevice)(nil)
 
 // New creates an ESP32-C3 Wi-Fi controller with the supplied configuration.
 // Call Init() to power up the radio, calibrate the PHY, and start the driver.
@@ -154,8 +154,8 @@ func NewDefault() *Device {
 	return New(DefaultConfig())
 }
 
-// APDevice returns a net.NetDevice backed by the SoftAP interface.
-func (d *Device) APDevice() net.NetDevice {
+// APDevice returns a device.NetDevice backed by the SoftAP interface.
+func (d *Device) APDevice() device.NetDevice {
 	return &d.apDev
 }
 
@@ -692,11 +692,11 @@ func (d *Device) StopAP() error {
 }
 
 // ---------------------------------------------------------------------------
-// net.NetDevice Implementation (Station & SoftAP)
+// device.NetDevice Implementation (Station & SoftAP)
 // ---------------------------------------------------------------------------
 
 // SetRxCallback registers the Ethernet frame receiver for the station interface.
-func (d *Device) SetRxCallback(fn func(frame net.RxFrame)) {
+func (d *Device) SetRxCallback(fn func(frame device.RxFrame)) {
 	if fn == nil {
 		d.staRxCb.Store(nil)
 		return
@@ -714,7 +714,7 @@ func (a *apNetDevice) MACAddress() ([6]byte, error) {
 	return a.d.APMACAddress()
 }
 
-func (a *apNetDevice) SetRxCallback(fn func(frame net.RxFrame)) {
+func (a *apNetDevice) SetRxCallback(fn func(frame device.RxFrame)) {
 	if fn == nil {
 		a.d.apRxCb.Store(nil)
 		return
@@ -803,7 +803,7 @@ func runWifiRxLoop(d *Device) {
 				continue
 			}
 
-			var cbPtr *func(net.RxFrame)
+			var cbPtr *func(device.RxFrame)
 			if item.isAP {
 				if d.apStarted.Load() {
 					cbPtr = d.apRxCb.Load()
@@ -817,7 +817,7 @@ func runWifiRxLoop(d *Device) {
 				cWifiFreeRxBuf(item.eb)
 				continue
 			}
-			(*cbPtr)(net.RxFrame{
+			(*cbPtr)(device.RxFrame{
 				Data:        unsafe.Slice((*byte)(item.buf), int(item.length)),
 				ReleaseFn:   releaseWifiRxBuf,
 				ReleaseSlot: item.eb,

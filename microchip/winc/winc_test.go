@@ -4,7 +4,7 @@ import (
 	"cache"
 	"context"
 	"encoding/binary"
-	"net"
+	"net/device"
 	"pool"
 	"runtime"
 	"testing"
@@ -868,7 +868,7 @@ func TestInitializeEthernetModeAndMAC(t *testing.T) {
 	setupTestDriver(t, true)
 
 	// Verify NetDevice interface satisfaction.
-	var dev net.NetDevice = &testDrv
+	var dev device.NetDevice = &testDrv
 	_ = dev
 
 	// Verify Ethernet bypass bit + PMU bit + reserved1 bit in NMI_GP_REG_1.
@@ -1032,7 +1032,7 @@ func TestEthernetPassthroughAndZeroAllocHotPaths(t *testing.T) {
 	var rxCount int
 	var rxLastLen int
 	var rxLastEtherType uint16
-	testDrv.SetRxCallback(func(frame net.RxFrame) {
+	testDrv.SetRxCallback(func(frame device.RxFrame) {
 		rxCount++
 		rxLastLen = len(frame.Data)
 		rxLastEtherType = binary.BigEndian.Uint16(frame.Data[12:14])
@@ -1040,7 +1040,7 @@ func TestEthernetPassthroughAndZeroAllocHotPaths(t *testing.T) {
 		dup := frame
 		frame.Release()
 		dup.Release()
-		var zero net.RxFrame
+		var zero device.RxFrame
 		zero.Release()
 	})
 

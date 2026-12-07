@@ -1,7 +1,7 @@
 // Package wifi drives the WLAN core of the Cypress/Infineon CYW4343W and
 // CYW43439 combo chips over SDIO (SDIOBus) or gSPI (SPIBus): firmware
 // bring-up, station and soft AP operation, scanning, power save, and an
-// Ethernet data path that implements net.NetDevice.
+// Ethernet data path that implements device.NetDevice.
 //
 // The Bluetooth core is handled by the sibling bluetooth package.
 package wifi
@@ -9,7 +9,7 @@ package wifi
 import (
 	"cache"
 	"encoding/binary"
-	"net"
+	"net/device"
 	"pool"
 	"sync"
 	"sync/atomic"
@@ -69,12 +69,12 @@ type Cyw4343w[BusT Bus, CacheT cache.CacheOps] struct {
 	rxHeader [sdpcmHeaderLength]byte
 
 	// Per-slot generation counters for idempotent, zero-allocation BufferHandle
-	// and net.RxFrame release without heap closures.
+	// and device.RxFrame release without heap closures.
 	rxSlotGen [128]atomic.Uint32
 
 	// Per-interface (bsscfg) receive callbacks.
 	ifaces [maxInterface]struct {
-		rxCallback func(frame net.RxFrame)
+		rxCallback func(frame device.RxFrame)
 	}
 	ap AccessPoint[BusT, CacheT]
 

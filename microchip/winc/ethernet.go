@@ -3,22 +3,22 @@ package winc
 import (
 	"cache"
 	"encoding/binary"
-	"net"
+	"net/device"
 	"unsafe"
 
 	"pkg.si-go.dev/chip/core/hal"
 	"pkg.si-go.dev/chip/core/hal/pin"
 )
 
-// verifyNetDevice asserts at compile time that *Device satisfies net.NetDevice.
-func verifyNetDevice[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps](d *Device[SPIT, PinT, CacheT]) net.NetDevice {
+// verifyNetDevice asserts at compile time that *Device satisfies device.NetDevice.
+func verifyNetDevice[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps](d *Device[SPIT, PinT, CacheT]) device.NetDevice {
 	return d
 }
 
 // SetRxCallback registers the callback invoked when an Ethernet frame arrives
 // in passthrough mode. The frame must be released via frame.Release once
 // consumed. The callback runs on the polling goroutine without driver locks held.
-func (d *Device[SPIT, PinT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
+func (d *Device[SPIT, PinT, CacheT]) SetRxCallback(fn func(frame device.RxFrame)) {
 	d.hifMutex.Lock()
 	d.rxCallback = fn
 	d.hifMutex.Unlock()
@@ -195,7 +195,7 @@ func (d *Device[SPIT, PinT, CacheT]) handleEthernetRxLocked(addr uint32) error {
 
 	d.pollCb.hasRx = true
 	d.pollCb.rxCb = d.rxCallback
-	d.pollCb.rxFrame = net.RxFrame{
+	d.pollCb.rxFrame = device.RxFrame{
 		Data:         buf,
 		ReleaseFn:    releaseRxSlot[SPIT, PinT, CacheT],
 		ReleaseOwner: unsafe.Pointer(d),

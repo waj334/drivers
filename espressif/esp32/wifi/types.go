@@ -2,8 +2,8 @@
 // Espressif ESP32-family SoCs (currently ESP32-C3) using a Go OS adapter over
 // Espressif's Apache-2.0 radio, PHY, coexistence, and WPA supplicant libraries.
 //
-// Device implements net.NetDevice for station mode (and provides APDevice for
-// SoftAP mode) so it can be passed directly to net.RegisterNetDevice for lwIP
+// Device implements device.NetDevice for station mode (and provides APDevice for
+// SoftAP mode) so it can be passed directly to lwip.RegisterNetDevice for lwIP
 // DHCP, TCP, UDP, DNS, and TLS networking.
 package wifi
 

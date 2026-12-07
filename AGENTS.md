@@ -33,6 +33,66 @@ platform:
   fields for platform pin modes.
 - ADC and DAC values are 16-bit left-justified on every platform.
 
+## Network & TLS Backend Bindings
+
+SiGo's `net` and `crypto/tls` packages bind to their backing implementations at
+link time through weak symbols (`//sigo:export` + `//sigo:linkage weak`), so
+socket and TLS calls resolve to direct function calls with zero interface or
+function-pointer dispatch and `ld.lld --gc-sections` drops unused stacks.
+
+### Symbol Families
+
+1. **`net` stack entry points (`net.stack*`)**:
+   - TCP: `net.stackTCPDial`, `net.stackTCPListen`, `net.stackTCPAccept`,
+     `net.stackTCPRead`, `net.stackTCPWrite`, `net.stackTCPClose`
+   - UDP: `net.stackUDPOpen`, `net.stackUDPReadFrom`, `net.stackUDPWriteTo`,
+     `net.stackUDPClose`
+   - DNS, poller startup & wake: `net.stackLookupIPv4`,
+     `net.stackEnsureStartPoll`, `net.stackWake`
+   - `net` calls `net.stackEnsureStartPoll` automatically before opening sockets
+     or resolving names so backends with a background polling loop start it
+     idempotently without requiring application boilerplate.
+2. **`crypto/tls` entry points (`tls.impl*`)**:
+   - `tls.implDial`, `tls.implClient`, `tls.implHandshake`, `tls.implRead`,
+     `tls.implWrite`, `tls.implClose`, `tls.implState`
+
+### Handle Rules & `net.notify`
+
+- Connection and listener handles are opaque `uint32` values owned by the
+  backend (such as a hardware socket number or static table index). Handle `0`
+  is valid; never treat `0` as closed.
+- Every single-backend handle **must stay below `1 << 31`**
+  (`h <= net.MaxStackHandle`). Bit 31 is reserved for `net/backend/mux` to route
+  between two backends in one firmware image.
+- Non-blocking read, write, and accept operations return `net.ErrWouldBlock`
+  when they cannot complete immediately. When a socket changes state (data
+  ready, send complete, connection accepted, or peer closed), the driver wakes
+  all parked `net` waiters by calling `net.notify()` (either `net.Notify()` or
+  `//sigo:extern netNotify net.notify`). `net.notify()` takes no handle so
+  drivers work unchanged behind `net/backend/mux`.
+
+### Separating Generic Drivers from Side-Effect Binding Packages
+
+Because Go cannot `//sigo:export` a generic method, keep driver implementations
+separate from symbol bindings:
+
+- **Driver package** (e.g. `pkg.si-go.dev/drivers/microchip/winc`): Exposes
+  plain methods on the generic `Device[SPIT, PinT, ...]` (`SocketDial`,
+  `SocketRead`, `SocketDialTLS`, etc.) and exports no `net.stack*` symbols.
+- **Board / app binding subpackage** (e.g.
+  `pkg.si-go.dev/board/adafruit/featherm0wifi/netstack`): Holds one-line strong
+  `//sigo:export net.stack*` forwarders (and device-specific hooks such as
+  `winc.boundTLSDial`) targeting the concrete board device instance. Firmware
+  selects the backend by importing the binding package for side effects:
+  `import _ "pkg.si-go.dev/board/adafruit/featherm0wifi/netstack"`. Keeping the
+  binding in a subpackage leaves the board package usable behind
+  `net/backend/mux`.
+- **Optional TLS offload package** (e.g.
+  `pkg.si-go.dev/drivers/microchip/winc/tls`): Exports strong `tls.impl*`
+  definitions only when explicitly imported for side effects
+  (`import _ "pkg.si-go.dev/drivers/microchip/winc/tls"`), replacing mbedTLS at
+  link time so `--gc-sections` drops all mbedTLS code.
+
 ## Committing
 
 Commit messages must not contain any trailers. Do not add `Co-Authored-By:`,

@@ -129,6 +129,49 @@ type APConfig struct {
 	SubnetMask [4]byte // Defaults to 255.255.255.0 when zero.
 }
 
+// IPConfig returns the IPv4 configuration assigned by DHCP in ModeNormal and
+// whether an address is currently configured.
+func (d *Device[SPIT, PinT, CacheT]) IPConfig() (IPConfig, bool) {
+	d.stateMutex.Lock()
+	cfg := d.ipConfig
+	ok := d.ipConfigured
+	d.stateMutex.Unlock()
+	return cfg, ok
+}
+
+// WaitForIP blocks until the WINC's on-chip DHCP client configures an IPv4
+// address in ModeNormal, the station disconnects, or ctx expires.
+func (d *Device[SPIT, PinT, CacheT]) WaitForIP(ctx context.Context) (IPConfig, error) {
+	if d.mode != ModeNormal {
+		return IPConfig{}, ErrNotNormalMode
+	}
+	deadline := time.Now().Add(defaultJoinTimeout)
+	if dl, ok := ctx.Deadline(); ok {
+		deadline = dl
+	}
+	for {
+		d.stateMutex.Lock()
+		cfg := d.ipConfig
+		ok := d.ipConfigured
+		st := d.wifiState
+		d.stateMutex.Unlock()
+
+		if ok {
+			return cfg, nil
+		}
+		if st == WifiStateDisconnected {
+			return IPConfig{}, ErrNotConnected
+		}
+		if ctx.Err() != nil {
+			return IPConfig{}, ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			return IPConfig{}, ErrTimeout
+		}
+		d.service()
+	}
+}
+
 // SetLinkCallback registers a function invoked when the Wi-Fi station link
 // transitions up or down. The callback runs on the polling goroutine without
 // driver locks held.
@@ -225,6 +268,8 @@ func (d *Device[SPIT, PinT, CacheT]) StartConnect(opts ConnectOptions) error {
 	d.joinDone = false
 	d.connErr = 0
 	d.joinActive = true
+	d.ipConfigured = false
+	d.ipConfig = IPConfig{}
 	d.stateMutex.Unlock()
 
 	useLegacy := d.fwInfo.FirmwareMajor != 0 && d.fwInfo.versionCode() < fwVersion1960
@@ -356,6 +401,8 @@ func (d *Device[SPIT, PinT, CacheT]) ConnectDefault(ctx context.Context) error {
 	d.defaultConnDone = false
 	d.defaultConnStatus = 0
 	d.joinActive = true
+	d.ipConfigured = false
+	d.ipConfig = IPConfig{}
 	d.stateMutex.Unlock()
 
 	if err := d.hifSend(GroupWIFI, OpcodeWifiReqDefaultConnect, nil, nil, 0); err != nil {
@@ -1063,6 +1110,10 @@ func (d *Device[SPIT, PinT, CacheT]) handleWifiPacketLocked(
 		nowUp := newState == WifiStateConnected || newState == WifiStateRoamed
 		d.wifiState = newState
 		d.connErr = errCode
+		if !nowUp {
+			d.ipConfigured = false
+			d.ipConfig = IPConfig{}
+		}
 		if d.joinActive {
 			d.joinDone = true
 			if !nowUp {
@@ -1075,6 +1126,10 @@ func (d *Device[SPIT, PinT, CacheT]) handleWifiPacketLocked(
 			d.pollCb.linkCb = d.linkCallback
 		}
 		d.stateMutex.Unlock()
+		if wasUp && !nowUp {
+			d.onWifiDisconnected()
+			d.pollCb.notifyNet = true
+		}
 		return nil
 
 	case OpcodeWifiRespDefaultConnect:
@@ -1205,6 +1260,7 @@ func (d *Device[SPIT, PinT, CacheT]) handleWifiPacketLocked(
 		}
 		d.ipConfigured = true
 		d.stateMutex.Unlock()
+		d.pollCb.notifyNet = true
 		return nil
 
 	default:

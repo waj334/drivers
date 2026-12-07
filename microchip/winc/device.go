@@ -2,7 +2,8 @@ package winc
 
 import (
 	"cache"
-	"net"
+	"event"
+	"net/device"
 	"pool"
 	"sync"
 	"sync/atomic"
@@ -42,7 +43,7 @@ type Config[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	PacketSize uint16
 
 	// RxPool supplies DMA-safe buffers for incoming Ethernet frames in
-	// passthrough mode. Required to deliver frames to net.NetDevice.
+	// passthrough mode. Required to deliver frames to device.NetDevice.
 	RxPool *pool.FixedPool[CacheT]
 
 	// TxPool optionally supplies DMA-safe staging buffers for outgoing
@@ -82,7 +83,7 @@ func (f FirmwareInfo) versionCode() uint16 {
 	return (uint16(f.FirmwareMajor) << 8) | (uint16(f.FirmwareMinor&0x0F) << 4) | uint16(f.FirmwarePatch&0x0F)
 }
 
-// Device drives an ATWINC1500 controller over SPI and implements net.NetDevice
+// Device drives an ATWINC1500 controller over SPI and implements device.NetDevice
 // in Ethernet passthrough mode.
 type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	spi              SPIT
@@ -99,7 +100,7 @@ type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	rxPool *pool.FixedPool[CacheT]
 	txPool *pool.FixedPool[CacheT]
 
-	// Per-slot generation counters for idempotent, zero-allocation net.RxFrame release.
+	// Per-slot generation counters for idempotent, zero-allocation device.RxFrame release.
 	rxSlotGen [128]atomic.Uint32
 
 	// Inline protocol scratch buffers (never escape coroutine stacks).
@@ -108,7 +109,7 @@ type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	spiTwoBuf [2]byte
 	hifHdrBuf [ethernetHeaderOffset]byte
 	ctrlBuf   [160]byte
-	rxScratch [64]byte
+	rxScratch [72]byte
 
 	initialized  bool
 	downloadMode bool
@@ -124,9 +125,17 @@ type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	mac      [6]byte
 	macValid bool
 
-	irqPending atomic.Uint32
+	irqPending    atomic.Uint32
+	irqEvent      event.Event
+	pollerStarted atomic.Uint32
 
-	rxCallback   func(frame net.RxFrame)
+	// Held HIF RX payload window for zero-buffer direct socket reads.
+	rxHeld     bool
+	rxHeldSock int8
+	rxHeldAddr uint32
+	rxHeldRem  uint16
+
+	rxCallback   func(frame device.RxFrame)
 	linkCallback func(up bool)
 	pollCb       deferredCallback
 
@@ -162,6 +171,16 @@ type Device[SPIT SPI, PinT pin.Pin[PinT], CacheT cache.CacheOps] struct {
 	spiMutex   sync.Mutex // Serializes low-level SPI transactions.
 	stateMutex sync.Mutex // Guards asynchronous Wi-Fi event state.
 	scanMutex  sync.Mutex // Serializes active Scan calls.
+
+	// ModeNormal on-chip socket & DNS state, guarded by sockMu / dnsMu.
+	sockMu        sync.Mutex
+	dnsMu         sync.Mutex
+	nextSessionID uint16
+	nextEphPort   uint16
+	tcpSockets    [maxTCPSockets]wincTCPSocket
+	udpSockets    [maxUDPSockets]wincUDPSocket
+	dnsDone       bool
+	dnsIP         [4]byte
 }
 
 // New allocates a zeroed WINC Device. Use Configure before Initialize, or
@@ -234,6 +253,7 @@ func (d *Device[SPIT, PinT, CacheT]) Initialize() error {
 	if !d.disableIRQ {
 		d.irq.SetInterrupt(irqMode, nil)
 		d.irq.SetMode(pin.Input)
+		d.irq.SetPullMode(pin.PullUp)
 	}
 
 	if !d.disableResetPins {
@@ -321,8 +341,13 @@ func (d *Device[SPIT, PinT, CacheT]) resetStateLocked() {
 	d.rxDone = 0
 	d.rxAddr = 0
 	d.rxSize = 0
+	d.rxHeld = false
+	d.rxHeldSock = -1
+	d.rxHeldAddr = 0
+	d.rxHeldRem = 0
 	d.macValid = false
 	d.irqPending.Store(0)
+	d.resetSocketsLocked()
 
 	d.stateMutex.Lock()
 	d.wifiState = WifiStateDisconnected
@@ -343,6 +368,7 @@ func (d *Device[SPIT, PinT, CacheT]) resetStateLocked() {
 
 func (d *Device[SPIT, PinT, CacheT]) irqHandler(PinT) {
 	d.irqPending.Add(1)
+	d.irqEvent.Signal()
 }
 
 // Pending reports whether an unserviced interrupt has been latched.

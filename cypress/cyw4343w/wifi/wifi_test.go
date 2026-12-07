@@ -3,7 +3,7 @@ package wifi
 import (
 	"cache"
 	"encoding/binary"
-	"net"
+	"net/device"
 	"pool"
 	"runtime"
 	"testing"
@@ -110,13 +110,13 @@ func TestWifiDataAndEventHotPathZeroAlloc(t *testing.T) {
 	drv.txMax = 16
 
 	var rxCount int
-	drv.SetRxCallback(func(frame net.RxFrame) {
+	drv.SetRxCallback(func(frame device.RxFrame) {
 		rxCount++
 		// Verify idempotent Release on value copies (and zero-frame Release).
 		dup := frame
 		frame.Release()
 		dup.Release()
-		var zero net.RxFrame
+		var zero device.RxFrame
 		zero.Release()
 	})
 

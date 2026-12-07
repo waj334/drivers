@@ -1,7 +1,7 @@
 package wifi
 
 import (
-	"net"
+	"net/device"
 	"unsafe"
 
 	"pkg.si-go.dev/chip/core/hal"
@@ -23,7 +23,7 @@ const (
 //
 // The callback runs on the goroutine that polls the driver. It must not block
 // and must not call back into the driver.
-func (c *Cyw4343w[BusT, CacheT]) SetRxCallback(fn func(frame net.RxFrame)) {
+func (c *Cyw4343w[BusT, CacheT]) SetRxCallback(fn func(frame device.RxFrame)) {
 	c.ifaces[staInterface].rxCallback = fn
 }
 
@@ -50,7 +50,7 @@ func (c *Cyw4343w[BusT, CacheT]) processData(handle BufferHandle) error {
 		return nil
 	}
 
-	frame := net.RxFrame{
+	frame := device.RxFrame{
 		Data:         handle.Data[offset:],
 		ReleaseFn:    handle.release,
 		ReleaseOwner: handle.owner,
