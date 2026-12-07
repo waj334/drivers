@@ -44,6 +44,7 @@ Peripheral, radio, display, security, USB, and inter-processor communication dri
 | Package | Device | Bus / Peripheral | Description |
 | --- | --- | --- | --- |
 | [`arduino/giga/display`](arduino/giga/display) | Arduino GIGA Display Shield (480×800 IVO panel) | MIPI-DSI & LTDC (`stm32h7x7`) | 480×800 60 Hz DSI/LTDC panel initialization, timing, and framebuffer scanout |
+| [`sitronix/st7735`](sitronix/st7735) | Sitronix ST7735 / ST7735R / ST7735S | `hal/spi` + `hal/pin` (+ optional `hal/pwm`) | Zero-allocation 4-wire SPI TFT/IPS LCD driver (`0.96"` 80×160 IPS, `1.44"` 128×128, `1.8"` 128×160) implementing `core/display.FlushDisplay` with 4 rotations and PWM backlight dimming |
 | [`goodix/gt911`](goodix/gt911) | Goodix GT911 | `hal/i2c` + `hal/pin` | Capacitive multi-touch controller driver with configuration verification and touch-point readout |
 | [`core/display`](core/display) | Generic framebuffer | Software / DMA2D / LTDC | Framebuffer surface descriptors and pixel-format metadata |
 | [`core/primitives`](core/primitives) | Generic 2D geometry | Pure Go | Generic `Point`, `Size`, and `Rect` primitives over integer and floating-point coordinates |
