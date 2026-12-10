@@ -1,12 +1,11 @@
-//go:build esp32c3
+//go:build esp32s3
 
 package wifi
 
 import (
 	"unsafe"
 
-	"pkg.si-go.dev/chip/riscv/platform/espressif/esp32c3"
-	"pkg.si-go.dev/chip/riscv/rv32"
+	"pkg.si-go.dev/chip/xtensa/platform/espressif/esp32s3"
 	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"
 )
 
@@ -15,23 +14,17 @@ var (
 	wifiISRArg  unsafe.Pointer
 )
 
-// FactoryMAC returns the factory IEEE 802.11 station MAC address burned into
-// ESP32-C3 eFuse BLOCK1.
-func FactoryMAC() [6]byte {
-	return radio.FactoryMAC()
-}
-
 func enableWifiISR() {
-	esp32c3.IrqWifiMac.Enable()
-	esp32c3.IrqWifiPwr.Enable()
+	esp32s3.IrqWifiMac.Enable()
+	esp32s3.IrqWifiPwr.Enable()
 }
 
 func disableWifiISR() {
-	esp32c3.IrqWifiMac.Disable()
-	esp32c3.IrqWifiPwr.Disable()
+	esp32s3.IrqWifiMac.Disable()
+	esp32s3.IrqWifiPwr.Disable()
 }
 
-// WifiMacHandler services ESP32-C3 interrupt source 0 (WIFI_MAC).
+// WifiMacHandler services ESP32-S3 interrupt source 0 (WIFI_MAC).
 //
 //sigo:export WifiMacHandler
 //sigo:section .iram1
@@ -42,7 +35,7 @@ func WifiMacHandler() {
 	}
 }
 
-// WifiPwrHandler services ESP32-C3 interrupt source 2 (WIFI_PWR).
+// WifiPwrHandler services ESP32-S3 interrupt source 2 (WIFI_PWR).
 //
 //sigo:export WifiPwrHandler
 //sigo:section .iram1
@@ -61,10 +54,10 @@ func sigoWifiClearIntr(intrSource, intrNum uint32) {}
 
 //sigo:export sigoWifiSetISR _sigo_wifi_set_isr
 func sigoWifiSetISR(n int32, fn, arg unsafe.Pointer) {
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	wifiISRFunc = fn
 	wifiISRArg = arg
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 	enableWifiISR()
 }
 

@@ -1,5 +1,5 @@
 // Package wifi drives the integrated 2.4 GHz IEEE 802.11b/g/n radio on
-// Espressif ESP32-family SoCs (currently ESP32-C3) using a Go OS adapter over
+// Espressif ESP32-C3 and ESP32-S3 SoCs using a Go OS adapter over
 // Espressif's Apache-2.0 radio, PHY, coexistence, and WPA supplicant libraries.
 //
 // Device implements device.NetDevice for station mode (and provides APDevice for
@@ -18,21 +18,21 @@ import (
 type AuthMode uint32
 
 const (
-	AuthOpen            AuthMode = 0
-	AuthWEP             AuthMode = 1
-	AuthWPAPSK          AuthMode = 2
-	AuthWPA2PSK         AuthMode = 3
-	AuthWPAWPA2PSK      AuthMode = 4
-	AuthWPA2Enterprise  AuthMode = 5
-	AuthWPA3PSK         AuthMode = 6
-	AuthWPA2WPA3PSK     AuthMode = 7
-	AuthWAPIPSK         AuthMode = 8
-	AuthOWE             AuthMode = 9
-	AuthWPA3EntSuiteB   AuthMode = 10
-	AuthDPP             AuthMode = 13
-	AuthWPA3Enterprise  AuthMode = 14
-	AuthWPA2WPA3Ent     AuthMode = 15
-	AuthWPAEnterprise   AuthMode = 16
+	AuthOpen           AuthMode = 0
+	AuthWEP            AuthMode = 1
+	AuthWPAPSK         AuthMode = 2
+	AuthWPA2PSK        AuthMode = 3
+	AuthWPAWPA2PSK     AuthMode = 4
+	AuthWPA2Enterprise AuthMode = 5
+	AuthWPA3PSK        AuthMode = 6
+	AuthWPA2WPA3PSK    AuthMode = 7
+	AuthWAPIPSK        AuthMode = 8
+	AuthOWE            AuthMode = 9
+	AuthWPA3EntSuiteB  AuthMode = 10
+	AuthDPP            AuthMode = 13
+	AuthWPA3Enterprise AuthMode = 14
+	AuthWPA2WPA3Ent    AuthMode = 15
+	AuthWPAEnterprise  AuthMode = 16
 )
 
 func (a AuthMode) String() string {
@@ -175,7 +175,7 @@ var (
 )
 
 // Config tunes radio buffer allocation, regulatory domain, and TX power.
-// Zero fields select sensible defaults for ESP32-C3 SRAM budgets.
+// Zero fields select sensible defaults for the chips' SRAM budgets.
 type Config struct {
 	StaticRxBuffers      int    // Default: 6 (~1.6 KB each)
 	DynamicRxBuffers     int    // Default: 16
@@ -187,7 +187,7 @@ type Config struct {
 	Debug                bool   // Enable UART debug output from Wi-Fi/PHY libraries
 }
 
-// DefaultConfig returns the default controller configuration for ESP32-C3.
+// DefaultConfig returns the default controller configuration.
 func DefaultConfig() Config {
 	return Config{
 		StaticRxBuffers:  6,
@@ -224,14 +224,14 @@ type ScanResult struct {
 
 // StationConfig configures a Wi-Fi station association.
 type StationConfig struct {
-	SSID           string
-	Passphrase     string
-	Auth           AuthMode // Optional: defaults to AuthWPA2PSK when Passphrase != "", else AuthOpen
-	HasExplicitAuth bool    // Set true when Auth == AuthOpen is intentional alongside a WEP/empty setup
-	BSSID          *[6]byte
-	Channel        uint8
-	ListenInterval uint16
-	MaxRetries     uint8
+	SSID            string
+	Passphrase      string
+	Auth            AuthMode // Optional: defaults to AuthWPA2PSK when Passphrase != "", else AuthOpen
+	HasExplicitAuth bool     // Set true when Auth == AuthOpen is intentional alongside a WEP/empty setup
+	BSSID           *[6]byte
+	Channel         uint8
+	ListenInterval  uint16
+	MaxRetries      uint8
 }
 
 // ConnectedInfo describes an active station association.

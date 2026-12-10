@@ -1,4 +1,4 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package wifi
 
@@ -12,7 +12,6 @@ import (
 	"time"
 	"unsafe"
 
-	"pkg.si-go.dev/chip/riscv/rv32"
 	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"
 )
 
@@ -77,7 +76,7 @@ func mapEspErr(rc int32) error {
 
 var activeDevice atomic.Pointer[Device]
 
-// Device controls the ESP32-C3 Wi-Fi subsystem and implements device.NetDevice
+// Device controls the Wi-Fi subsystem and implements device.NetDevice
 // for the station interface. Use APDevice() to obtain a device.NetDevice for the
 // SoftAP interface.
 type Device struct {
@@ -125,7 +124,7 @@ type apNetDevice struct {
 
 var _ device.NetDevice = (*apNetDevice)(nil)
 
-// New creates an ESP32-C3 Wi-Fi controller with the supplied configuration.
+// New creates a Wi-Fi controller with the supplied configuration.
 // Call Init() to power up the radio, calibrate the PHY, and start the driver.
 func New(cfg Config) *Device {
 	def := DefaultConfig()
@@ -149,7 +148,7 @@ func New(cfg Config) *Device {
 	return d
 }
 
-// NewDefault creates an ESP32-C3 Wi-Fi controller with DefaultConfig().
+// NewDefault creates a Wi-Fi controller with DefaultConfig().
 func NewDefault() *Device {
 	return New(DefaultConfig())
 }
@@ -159,7 +158,7 @@ func (d *Device) APDevice() device.NetDevice {
 	return &d.apDev
 }
 
-// Init powers on the ESP32-C3 modem domain, initializes coexistence, WPA
+// Init powers on the modem domain, initializes coexistence, WPA
 // supplicant, and MAC/PHY layers, and configures regulatory & power-save
 // defaults.
 func (d *Device) Init() error {
@@ -217,7 +216,7 @@ func (d *Device) Init() error {
 }
 
 // Close stops Wi-Fi, tears down the WPA supplicant and MAC driver, and powers
-// down the ESP32-C3 modem power domain.
+// down the modem power domain.
 func (d *Device) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -761,9 +760,9 @@ func (d *Device) enqueueRx(isAP bool, buffer unsafe.Pointer, length uint16, eb u
 		}
 		return espOK
 	}
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	if d.rxCount >= rxQueueCap {
-		rv32.EnableInterrupts(state)
+		radio.Unlock(state)
 		if eb != nil {
 			cWifiFreeRxBuf(eb)
 		}
@@ -777,7 +776,7 @@ func (d *Device) enqueueRx(isAP bool, buffer unsafe.Pointer, length uint16, eb u
 	}
 	d.rxTail = (d.rxTail + 1) % rxQueueCap
 	d.rxCount++
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 	d.rxEv.Signal()
 	return espOK
 }
@@ -787,16 +786,16 @@ func runWifiRxLoop(d *Device) {
 	for {
 		d.rxEv.Clear()
 		for {
-			state := rv32.DisableInterrupts()
+			state := radio.Lock()
 			if d.rxCount == 0 {
-				rv32.EnableInterrupts(state)
+				radio.Unlock(state)
 				break
 			}
 			item := d.rxRing[d.rxHead]
 			d.rxRing[d.rxHead] = rxQueuedFrame{}
 			d.rxHead = (d.rxHead + 1) % rxQueueCap
 			d.rxCount--
-			rv32.EnableInterrupts(state)
+			radio.Unlock(state)
 
 			if !d.rxRunning.Load() {
 				cWifiFreeRxBuf(item.eb)
@@ -946,4 +945,10 @@ func handleWifiEvent(eventID int32, eventData unsafe.Pointer, _ uintptr) {
 			}
 		}
 	}
+}
+
+// FactoryMAC returns the factory IEEE 802.11 station MAC address burned into
+// eFuse BLOCK1.
+func FactoryMAC() [6]byte {
+	return radio.FactoryMAC()
 }

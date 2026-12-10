@@ -1,11 +1,10 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package wifi
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32c3
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32c3 -lnet80211 -lpp -lcore -lwpa_supplicant -lregulatory -lespnow -lmesh -lsmartconfig -lwapi
+// The include paths and libraries of each chip are in cgo_<chip>.go.
 
+/*
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -46,7 +45,7 @@ struct ets_timer {
 #include "esp_coexist_adapter.h"
 #include "esp_event.h"
 
-// Heap bounds from esp32c3.ld for _get_free_heap_size().
+// Heap bounds from the chip linker script for _get_free_heap_size().
 extern char __heap_end;
 
 // Shared radio C helpers exported by internal/radio.

@@ -1,4 +1,4 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package bluetooth
 
@@ -11,8 +11,6 @@ import (
 	"time"
 	"unsafe"
 
-	"pkg.si-go.dev/chip/riscv/platform/espressif/esp32c3"
-	"pkg.si-go.dev/chip/riscv/rv32"
 	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"
 )
 
@@ -30,71 +28,7 @@ type hciPacket struct {
 
 var (
 	activeBTDevice atomic.Pointer[Device]
-
-	btISR5Func unsafe.Pointer
-	btISR5Arg  unsafe.Pointer
-	btISR8Func unsafe.Pointer
-	btISR8Arg  unsafe.Pointer
 )
-
-func disableBTISRs() {
-	esp32c3.IrqBtBb.Disable()
-	esp32c3.IrqRwbt.Disable()
-	esp32c3.IrqRwble.Disable()
-}
-
-// BtBbHandler services ESP32-C3 interrupt source 5 (BT_BB).
-//
-//sigo:export BtBbHandler
-//sigo:section .iram1
-func BtBbHandler() {
-	fn := btISR5Func
-	if fn != nil {
-		radio.CallISR(fn, btISR5Arg)
-	}
-}
-
-// RwbtHandler services ESP32-C3 interrupt source 7 (RWBT), which shares
-// BTDM logical interrupt vector 5 with BT_BB.
-//
-//sigo:export RwbtHandler
-//sigo:section .iram1
-func RwbtHandler() {
-	fn := btISR5Func
-	if fn != nil {
-		radio.CallISR(fn, btISR5Arg)
-	}
-}
-
-// RwbleHandler services ESP32-C3 interrupt source 8 (RWBLE).
-//
-//sigo:export RwbleHandler
-//sigo:section .iram1
-func RwbleHandler() {
-	fn := btISR8Func
-	if fn != nil {
-		radio.CallISR(fn, btISR8Arg)
-	}
-}
-
-//sigo:export sigoBtSetISR _sigo_bt_set_isr
-func sigoBtSetISR(intrNo int32, fn, arg unsafe.Pointer) {
-	switch intrNo {
-	case 5:
-		state := rv32.DisableInterrupts()
-		btISR5Func = fn
-		btISR5Arg = arg
-		rv32.EnableInterrupts(state)
-		esp32c3.IrqRwbt.Enable()
-		esp32c3.IrqBtBb.Enable()
-	case 8:
-		state := rv32.DisableInterrupts()
-		btISR8Func = fn
-		btISR8Arg = arg
-		rv32.EnableInterrupts(state)
-		esp32c3.IrqRwble.Enable()
-	}
-}
 
 //sigo:export sigoBtVhciSendAvail _sigo_bt_vhci_send_avail
 func sigoBtVhciSendAvail() {
@@ -121,13 +55,13 @@ func sigoBtAssertFail() {
 }
 
 // FactoryMAC returns the factory IEEE public Bluetooth MAC address (BD_ADDR,
-// MSB first) derived from ESP32-C3 eFuse BLOCK1.
+// MSB first) derived from eFuse BLOCK1.
 func FactoryMAC() [6]byte {
 	mac, _ := radio.InterfaceMAC(radio.MACBluetooth)
 	return mac
 }
 
-// Device controls the ESP32-C3 BLE 5.0 subsystem over its internal VHCI
+// Device controls the BLE 5.0 subsystem over its internal VHCI
 // interface.
 type Device struct {
 	cfg Config
@@ -155,7 +89,7 @@ type Device struct {
 	scratch [64]byte
 }
 
-// New creates an ESP32-C3 BLE controller with the supplied configuration.
+// New creates a BLE controller with the supplied configuration.
 // Call Init() (or Initialize()) to power up the radio, start the BLE 5.0
 // controller, and perform an HCI Reset.
 func New(cfg Config) *Device {
@@ -164,7 +98,7 @@ func New(cfg Config) *Device {
 	return &d
 }
 
-// NewDefault creates an ESP32-C3 BLE controller with DefaultConfig().
+// NewDefault creates a BLE controller with DefaultConfig().
 func NewDefault() *Device {
 	return New(DefaultConfig())
 }
@@ -201,7 +135,7 @@ func (d *Device) Configure(cfg Config) {
 	d.cfg = cfg
 }
 
-// Init powers on the shared ESP32-C3 2.4 GHz modem & coexistence arbiter,
+// Init powers on the shared 2.4 GHz modem & coexistence arbiter,
 // starts the BLE 5.0 controller and VHCI transport, and issues an HCI Reset.
 func (d *Device) Init() error {
 	d.mu.Lock()
@@ -218,12 +152,12 @@ func (d *Device) Init() error {
 	}
 
 	d.txInFlight.Store(false)
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	d.rxHead = 0
 	d.rxCount = 0
 	d.pHead = 0
 	d.pCount = 0
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 
 	radio.AcquireModem()
 	if d.cfg.Debug {
@@ -297,7 +231,7 @@ func (d *Device) Reset() error {
 }
 
 func (d *Device) enqueueVHCI(typ PacketType, payload []byte) {
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	if d.rxCount == rxQueuePackets {
 		// Drop oldest unread packet on overflow so fresh HCI responses are never wedged.
 		d.rxHead = (d.rxHead + 1) % rxQueuePackets
@@ -309,7 +243,7 @@ func (d *Device) enqueueVHCI(typ PacketType, payload []byte) {
 	n := copy(slot.data[:], payload)
 	slot.len = uint16(n)
 	d.rxCount++
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 
 	d.rxEv.Signal()
 }
@@ -322,7 +256,7 @@ func (d *Device) dequeueVHCI(buf []byte, deadline time.Time, hasTimeout bool) (P
 
 		d.rxEv.Clear()
 
-		state := rv32.DisableInterrupts()
+		state := radio.Lock()
 		if d.rxCount > 0 {
 			slot := &d.rxRing[d.rxHead]
 			typ := slot.typ
@@ -330,15 +264,15 @@ func (d *Device) dequeueVHCI(buf []byte, deadline time.Time, hasTimeout bool) (P
 			d.rxHead = (d.rxHead + 1) % rxQueuePackets
 			d.rxCount--
 			if len(buf) < pktLen {
-				rv32.EnableInterrupts(state)
+				radio.Unlock(state)
 				return typ, 0, ErrBufferTooSmall
 			}
 			n := copy(buf, slot.data[:pktLen])
 			slot.len = 0
-			rv32.EnableInterrupts(state)
+			radio.Unlock(state)
 			return typ, n, nil
 		}
-		rv32.EnableInterrupts(state)
+		radio.Unlock(state)
 
 		if !hasTimeout {
 			return 0, 0, ErrTimeout
@@ -356,7 +290,7 @@ func (d *Device) dequeueVHCI(buf []byte, deadline time.Time, hasTimeout bool) (P
 }
 
 func (d *Device) queuePending(typ PacketType, payload []byte) {
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	if d.pCount == pendingPackets {
 		d.pHead = (d.pHead + 1) % pendingPackets
 		d.pCount--
@@ -367,7 +301,7 @@ func (d *Device) queuePending(typ PacketType, payload []byte) {
 	n := copy(slot.data[:], payload)
 	slot.len = uint16(n)
 	d.pCount++
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 }
 
 func (d *Device) sendH4(typ PacketType, payload []byte, timeout time.Duration) error {
@@ -423,7 +357,7 @@ func (d *Device) ReadPacket(buf []byte, timeout time.Duration) (PacketType, int,
 		return 0, 0, ErrNotInitialized
 	}
 
-	state := rv32.DisableInterrupts()
+	state := radio.Lock()
 	if d.pCount > 0 {
 		slot := &d.pending[d.pHead]
 		typ := slot.typ
@@ -431,15 +365,15 @@ func (d *Device) ReadPacket(buf []byte, timeout time.Duration) (PacketType, int,
 		d.pHead = (d.pHead + 1) % pendingPackets
 		d.pCount--
 		if len(buf) < pktLen {
-			rv32.EnableInterrupts(state)
+			radio.Unlock(state)
 			return typ, 0, ErrBufferTooSmall
 		}
 		n := copy(buf, slot.data[:pktLen])
 		slot.len = 0
-		rv32.EnableInterrupts(state)
+		radio.Unlock(state)
 		return typ, n, nil
 	}
-	rv32.EnableInterrupts(state)
+	radio.Unlock(state)
 
 	if timeout <= 0 {
 		return d.dequeueVHCI(buf, time.Time{}, false)

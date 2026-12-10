@@ -1,11 +1,10 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package bluetooth
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32c3
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32c3 -lbtdm_app -lbtbb
+// The include paths and libraries of each chip are in cgo_<chip>.go.
 
+/*
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -36,7 +35,7 @@ struct ets_timer {
 #include "btbb.h"
 #include "esp_coexist_internal.h"
 
-// Mask ROM helpers provided by internal/radio/ld/esp32c3_rom.ld.
+// Mask ROM helpers provided by the ROM symbols in internal/radio/ld.
 extern void ets_delay_us(uint32_t us);
 extern void ets_backup_dma_copy(uint32_t reg, uint32_t mem_addr, uint32_t num, bool to_mem);
 extern int  coex_core_ble_conn_dyn_prio_get(int32_t *low, int32_t *high);
@@ -89,7 +88,7 @@ extern int32_t  _sigo_bt_vhci_recv(uint8_t *data, uint16_t len);
 extern void     _sigo_bt_assert_fail(void);
 
 // ---------------------------------------------------------------------------
-// ESP32-C3 BTDM Controller & ROM Table Symbols (libbtdm_app.a / libbtbb.a)
+// BTDM Controller & ROM Table Symbols (libbtdm_app.a / libbtbb.a)
 // ---------------------------------------------------------------------------
 
 typedef struct {
@@ -199,13 +198,20 @@ extern void ble_con_funcs_reset(void);
 #define SIGO_BT_LP_CYCLE_US_FRAC 19U
 static uint32_t sigo_bt_lpcycle_us = (1000000ULL << SIGO_BT_LP_CYCLE_US_FRAC) / 32000ULL;
 
+// The controller's interrupt disable/restore pair nests and carries no state,
+// so each level's state is kept here. Every disable enters the critical
+// section and every restore leaves it once: on dual-core chips the section
+// is a lock that counts its nesting. The section is held while depth > 0, so
+// one core at a time uses the stack.
+#define SIGO_BT_CRIT_MAX 8U
 static uint32_t sigo_bt_crit_depth = 0;
-static uint32_t sigo_bt_crit_saved_mstatus = 0;
+static uint32_t sigo_bt_crit_state[SIGO_BT_CRIT_MAX];
 
 static void __attribute__((section(".iram1"))) sigo_bt_int_disable(void) {
     uint32_t st = _sigo_phy_enter_critical();
-    if (sigo_bt_crit_depth == 0) {
-        sigo_bt_crit_saved_mstatus = st;
+    uint32_t d = sigo_bt_crit_depth < SIGO_BT_CRIT_MAX ? sigo_bt_crit_depth : SIGO_BT_CRIT_MAX - 1U;
+    if (sigo_bt_crit_depth < SIGO_BT_CRIT_MAX) {
+        sigo_bt_crit_state[d] = st;
     }
     sigo_bt_crit_depth++;
 }
@@ -213,9 +219,8 @@ static void __attribute__((section(".iram1"))) sigo_bt_int_disable(void) {
 static void __attribute__((section(".iram1"))) sigo_bt_int_restore(void) {
     if (sigo_bt_crit_depth > 0) {
         sigo_bt_crit_depth--;
-        if (sigo_bt_crit_depth == 0) {
-            _sigo_phy_exit_critical(sigo_bt_crit_saved_mstatus);
-        }
+        uint32_t d = sigo_bt_crit_depth < SIGO_BT_CRIT_MAX ? sigo_bt_crit_depth : SIGO_BT_CRIT_MAX - 1U;
+        _sigo_phy_exit_critical(sigo_bt_crit_state[d]);
     }
 }
 
@@ -454,7 +459,7 @@ static inline int32_t _sigo_bt_init_all(uint8_t max_conn, uint8_t tx_pwr_idx, ui
     }
     coex_update_lpclk_interval();
 
-    // 4. Populate ESP32-C3 BLE 5.0 controller configuration (must have static
+    // 4. Populate the BLE 5.0 controller configuration (must have static
     //    lifetime because btdm_controller_init retains the pointer).
     memset(&sigo_bt_cfg, 0, sizeof(sigo_bt_cfg));
     sigo_bt_cfg.version                         = ESP_BT_CTRL_CONFIG_VERSION;

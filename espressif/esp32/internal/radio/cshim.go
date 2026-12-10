@@ -1,11 +1,11 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package radio
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/include -I${SRCDIR}/include/esp32c3
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32c3 -T${SRCDIR}/ld/esp32c3_rom.ld -lphy -lcoexist
+// The include paths, libraries and ROM symbols of each chip are in
+// cgo_<chip>.go.
 
+/*
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,7 +44,6 @@ struct ets_timer {
 #include "esp_coexist_adapter.h"
 #include "esp_event_base.h"
 
-extern int uart_tx_one_char(uint8_t c);
 
 // Go-exported OS adapter & hardware callbacks.
 extern uint32_t _sigo_phy_enter_critical(void);
@@ -55,6 +54,7 @@ extern uint32_t _sigo_phy_rtc_get_xtal(void);
 extern void     _sigo_fill_random(void *dst, uint32_t len);
 extern uint32_t _sigo_random_u32(void);
 extern int64_t  _sigo_timer_get_time_us(void);
+extern void     _sigo_radio_write(const char *buf, int32_t len);
 
 extern int      _sigo_osi_is_in_isr(void);
 extern void     _sigo_osi_task_yield_from_isr(void);
@@ -102,12 +102,7 @@ void sigo_shared_vprint(const char *fmt, va_list ap) {
     if (n >= (int)sizeof(buf)) {
         n = (int)sizeof(buf) - 1;
     }
-    for (int i = 0; i < n; i++) {
-        if (buf[i] == '\n') {
-            uart_tx_one_char('\r');
-        }
-        uart_tx_one_char((uint8_t)buf[i]);
-    }
+    _sigo_radio_write(buf, (int32_t)n);
 }
 
 int coexist_printf(const char *fmt, ...) {

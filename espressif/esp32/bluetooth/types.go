@@ -1,5 +1,5 @@
 // Package bluetooth drives the integrated Bluetooth Low Energy (BLE 5.0)
-// controller of Espressif ESP32-series SoCs (currently ESP32-C3) over its
+// controller of Espressif ESP32-C3 and ESP32-S3 SoCs over its
 // internal Virtual HCI (VHCI) interface, sharing the 2.4 GHz RF PHY and
 // hardware/software coexistence arbiter with pkg.si-go.dev/drivers/espressif/esp32/wifi.
 //
@@ -38,32 +38,32 @@ const (
 	OpReadBDAddr                 uint16 = 0x1009
 
 	// LE Controller Commands (OGF 0x08)
-	OpLESetEventMask                      uint16 = 0x2001
-	OpLEReadBufferSize                    uint16 = 0x2002
-	OpLEReadLocalSupportedFeatures        uint16 = 0x2003
-	OpLESetRandomAddress                  uint16 = 0x2005
-	OpLESetAdvertisingParameters          uint16 = 0x2006
-	OpLEReadAdvertisingChannelTxPower     uint16 = 0x2007
-	OpLESetAdvertisingData                uint16 = 0x2008
-	OpLESetScanResponseData               uint16 = 0x2009
-	OpLESetAdvertisingEnable              uint16 = 0x200A
-	OpLESetScanParameters                 uint16 = 0x200B
-	OpLESetScanEnable                     uint16 = 0x200C
-	OpLECreateConnection                  uint16 = 0x200D
-	OpLECreateConnectionCancel            uint16 = 0x200E
-	OpLEReadFilterAcceptListSize          uint16 = 0x200F
-	OpLEClearFilterAcceptList             uint16 = 0x2010
-	OpLERand                              uint16 = 0x2018
-	OpLESetDataLength                     uint16 = 0x2022
-	OpLESetDefaultPHY                     uint16 = 0x2031
-	OpLESetAdvertisingSetRandomAddress    uint16 = 0x2035
-	OpLESetExtendedAdvertisingParameters  uint16 = 0x2036
-	OpLESetExtendedAdvertisingData        uint16 = 0x2037
-	OpLESetExtendedScanResponseData       uint16 = 0x2038
-	OpLESetExtendedAdvertisingEnable      uint16 = 0x2039
-	OpLESetExtendedScanParameters         uint16 = 0x2041
-	OpLESetExtendedScanEnable             uint16 = 0x2042
-	OpLEExtendedCreateConnection          uint16 = 0x2043
+	OpLESetEventMask                     uint16 = 0x2001
+	OpLEReadBufferSize                   uint16 = 0x2002
+	OpLEReadLocalSupportedFeatures       uint16 = 0x2003
+	OpLESetRandomAddress                 uint16 = 0x2005
+	OpLESetAdvertisingParameters         uint16 = 0x2006
+	OpLEReadAdvertisingChannelTxPower    uint16 = 0x2007
+	OpLESetAdvertisingData               uint16 = 0x2008
+	OpLESetScanResponseData              uint16 = 0x2009
+	OpLESetAdvertisingEnable             uint16 = 0x200A
+	OpLESetScanParameters                uint16 = 0x200B
+	OpLESetScanEnable                    uint16 = 0x200C
+	OpLECreateConnection                 uint16 = 0x200D
+	OpLECreateConnectionCancel           uint16 = 0x200E
+	OpLEReadFilterAcceptListSize         uint16 = 0x200F
+	OpLEClearFilterAcceptList            uint16 = 0x2010
+	OpLERand                             uint16 = 0x2018
+	OpLESetDataLength                    uint16 = 0x2022
+	OpLESetDefaultPHY                    uint16 = 0x2031
+	OpLESetAdvertisingSetRandomAddress   uint16 = 0x2035
+	OpLESetExtendedAdvertisingParameters uint16 = 0x2036
+	OpLESetExtendedAdvertisingData       uint16 = 0x2037
+	OpLESetExtendedScanResponseData      uint16 = 0x2038
+	OpLESetExtendedAdvertisingEnable     uint16 = 0x2039
+	OpLESetExtendedScanParameters        uint16 = 0x2041
+	OpLESetExtendedScanEnable            uint16 = 0x2042
+	OpLEExtendedCreateConnection         uint16 = 0x2043
 )
 
 // Standard HCI Event codes and LE Meta Subevent codes.
@@ -84,16 +84,16 @@ const (
 
 // BLE Advertising Data (AD) Common Data Types.
 const (
-	ADTypeFlags                 uint8 = 0x01
-	ADTypeIncompleteUUID16      uint8 = 0x02
-	ADTypeCompleteUUID16        uint8 = 0x03
-	ADTypeIncompleteUUID128     uint8 = 0x06
-	ADTypeCompleteUUID128       uint8 = 0x07
-	ADTypeShortenedLocalName    uint8 = 0x08
-	ADTypeCompleteLocalName     uint8 = 0x09
-	ADTypeTxPowerLevel          uint8 = 0x0A
-	ADTypeServiceData16         uint8 = 0x16
-	ADTypeManufacturerSpecific  uint8 = 0xFF
+	ADTypeFlags                uint8 = 0x01
+	ADTypeIncompleteUUID16     uint8 = 0x02
+	ADTypeCompleteUUID16       uint8 = 0x03
+	ADTypeIncompleteUUID128    uint8 = 0x06
+	ADTypeCompleteUUID128      uint8 = 0x07
+	ADTypeShortenedLocalName   uint8 = 0x08
+	ADTypeCompleteLocalName    uint8 = 0x09
+	ADTypeTxPowerLevel         uint8 = 0x0A
+	ADTypeServiceData16        uint8 = 0x16
+	ADTypeManufacturerSpecific uint8 = 0xFF
 
 	ADFlagLELimitedDiscoverable uint8 = 0x01
 	ADFlagLEGeneralDiscoverable uint8 = 0x02
@@ -160,7 +160,7 @@ const (
 	Antenna1 Antenna = 1
 )
 
-// Config configures the ESP32-C3 BLE 5.0 controller.
+// Config configures the BLE 5.0 controller.
 type Config struct {
 	// MaxConnections is the maximum number of concurrent BLE activities /
 	// connections [1..10]. Zero defaults to 6.
@@ -198,7 +198,7 @@ type Config struct {
 	Debug bool
 }
 
-// DefaultConfig returns the recommended ESP32-C3 BLE controller configuration.
+// DefaultConfig returns the recommended BLE controller configuration.
 func DefaultConfig() Config {
 	return Config{
 		MaxConnections:        6,

@@ -1,4 +1,4 @@
-//go:build esp32c3
+//go:build esp32c3 || esp32s3
 
 package radio
 
@@ -8,9 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-
-	"pkg.si-go.dev/chip/riscv/platform/espressif/esp32c3"
-	"pkg.si-go.dev/chip/riscv/rv32"
 )
 
 const (
@@ -53,7 +50,7 @@ func runtimeCCalloc(nmemb, size uintptr) unsafe.Pointer
 //sigo:extern runtimeCFree runtime.cFree
 func runtimeCFree(ptr unsafe.Pointer)
 
-// C memory primitives (picolibc, interrupt-safe via rv32 libc lock).
+// C memory primitives (picolibc, interrupt-safe via the platform libc lock).
 //
 //sigo:extern cMalloc malloc
 func cMalloc(size uintptr) unsafe.Pointer
@@ -251,19 +248,19 @@ func allocSemLocked(max, init uint32) uintptr {
 
 //sigo:section .iram1
 func inAtomicContext() bool {
-	return rv32.InInterrupt() || rv32.InterruptState() != 0
+	return inInterrupt() || interruptState() != 0
 }
 
 //sigo:export sigoOsiIsFromISR _sigo_osi_is_from_isr
 //sigo:section .iram1
 func sigoOsiIsFromISR() bool {
-	return rv32.InInterrupt()
+	return inInterrupt()
 }
 
 //sigo:export sigoOsiIsInISR _sigo_osi_is_in_isr
 //sigo:section .iram1
 func sigoOsiIsInISR() int32 {
-	if rv32.InInterrupt() {
+	if inInterrupt() {
 		return 1
 	}
 	return 0
@@ -271,9 +268,9 @@ func sigoOsiIsInISR() int32 {
 
 //sigo:export sigoOsiSpinLockCreate _sigo_osi_spin_lock_create
 func sigoOsiSpinLockCreate() unsafe.Pointer {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	id := allocSemLocked(1, 1)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return unsafe.Pointer(id)
 }
 
@@ -285,13 +282,13 @@ func sigoOsiSpinLockDelete(lock unsafe.Pointer) {
 //sigo:export sigoOsiWifiIntDisable _sigo_osi_wifi_int_disable
 //sigo:section .iram1
 func sigoOsiWifiIntDisable(mux unsafe.Pointer) uint32 {
-	return rv32.DisableInterrupts()
+	return osLock()
 }
 
 //sigo:export sigoOsiWifiIntRestore _sigo_osi_wifi_int_restore
 //sigo:section .iram1
 func sigoOsiWifiIntRestore(mux unsafe.Pointer, tmp uint32) {
-	rv32.EnableInterrupts(tmp)
+	osUnlock(tmp)
 }
 
 //sigo:export sigoOsiTaskYield _sigo_osi_task_yield
@@ -316,9 +313,9 @@ func sigoOsiTaskYieldFromISR() {
 
 //sigo:export sigoOsiSemphrCreate _sigo_osi_semphr_create
 func sigoOsiSemphrCreate(max, init uint32) unsafe.Pointer {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	id := allocSemLocked(max, init)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return unsafe.Pointer(id)
 }
 
@@ -328,9 +325,9 @@ func sigoOsiSemphrDelete(semphr unsafe.Pointer) {
 	if id == 0 || id >= maxSemaphores {
 		return
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	semTable[id] = semSlot{}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 //sigo:export sigoOsiSemphrTake _sigo_osi_semphr_take
@@ -340,19 +337,19 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 		return 0
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	s := &semTable[id]
 	if !s.inUse {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 	if s.count > 0 {
 		s.count--
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
-	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
-		rv32.EnableInterrupts(state)
+	if blockTimeTick == 0 || state != 0 || inInterrupt() {
+		osUnlock(state)
 		return 0
 	}
 
@@ -361,12 +358,12 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 	ts.granted = false
 	ts.waiting = true
 	s.waiters.push(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	ts.ev.Clear()
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	alreadyGranted := ts.granted
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	if !alreadyGranted {
 		if blockTimeTick == osiTimeBlocking {
@@ -376,14 +373,14 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 		}
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	ts.waiting = false
 	if ts.granted {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 	s.waiters.remove(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 0
 }
 
@@ -395,24 +392,24 @@ func sigoOsiSemphrGive(semphr unsafe.Pointer) int32 {
 		return 0
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	s := &semTable[id]
 	if !s.inUse {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 	if tid, ok := s.waiters.pop(); ok {
 		threadTable[tid].granted = true
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		threadTable[tid].ev.Signal()
 		return 1
 	}
 	if s.count < s.max {
 		s.count++
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 0
 }
 
@@ -423,14 +420,14 @@ func sigoOsiSemphrTakeFromISR(semphr unsafe.Pointer) int32 {
 	if id == 0 || id >= maxSemaphores {
 		return 0
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	s := &semTable[id]
 	ok := int32(0)
 	if s.inUse && s.count > 0 {
 		s.count--
 		ok = 1
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return ok
 }
 
@@ -442,14 +439,14 @@ func sigoOsiSemphrGiveFromISR(semphr unsafe.Pointer) int32 {
 
 //sigo:export sigoOsiWifiThreadSemphrGet _sigo_osi_wifi_thread_semphr_get
 func sigoOsiWifiThreadSemphrGet() unsafe.Pointer {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	tid := currentThreadSlotLocked()
 	sid := threadTable[tid].threadSem
 	if sid == 0 {
 		sid = allocSemLocked(1, 0)
 		threadTable[tid].threadSem = sid
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return unsafe.Pointer(sid)
 }
 
@@ -458,18 +455,18 @@ func sigoOsiWifiThreadSemphrGet() unsafe.Pointer {
 // ---------------------------------------------------------------------------
 
 func createMutex(recursive bool) unsafe.Pointer {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	for id := uintptr(1); id < maxMutexes; id++ {
 		if !mutexTable[id].inUse {
 			mutexTable[id] = mutexSlot{
 				inUse:     true,
 				recursive: recursive,
 			}
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			return unsafe.Pointer(id)
 		}
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	panic("esp32/radio: mutex table exhausted")
 }
 
@@ -489,9 +486,9 @@ func sigoOsiMutexDelete(mutex unsafe.Pointer) {
 	if id == 0 || id >= maxMutexes {
 		return
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	mutexTable[id] = mutexSlot{}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 //sigo:export sigoOsiMutexLock _sigo_osi_mutex_lock
@@ -502,25 +499,25 @@ func sigoOsiMutexLock(mutex unsafe.Pointer) int32 {
 	}
 	me := uintptr(runtimeGetgPtr())
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	m := &mutexTable[id]
 	if !m.inUse {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 	if m.owner == 0 {
 		m.owner = me
 		m.depth = 1
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 	if m.recursive && m.owner == me {
 		m.depth++
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
-	if state != 0 || rv32.InInterrupt() {
-		rv32.EnableInterrupts(state)
+	if state != 0 || inInterrupt() {
+		osUnlock(state)
 		return 0
 	}
 
@@ -529,22 +526,22 @@ func sigoOsiMutexLock(mutex unsafe.Pointer) int32 {
 	ts.granted = false
 	ts.waiting = true
 	m.waiters.push(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	for {
 		ts.ev.Clear()
-		state = rv32.DisableInterrupts()
+		state = osLock()
 		done := ts.granted
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		if done {
 			break
 		}
 		ts.ev.Wait()
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	ts.waiting = false
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 1
 }
 
@@ -555,15 +552,15 @@ func sigoOsiMutexUnlock(mutex unsafe.Pointer) int32 {
 		return 0
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	m := &mutexTable[id]
 	if !m.inUse || m.depth == 0 {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 	m.depth--
 	if m.depth > 0 {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 
@@ -571,13 +568,13 @@ func sigoOsiMutexUnlock(mutex unsafe.Pointer) int32 {
 		m.owner = threadTable[tid].g
 		m.depth = 1
 		threadTable[tid].granted = true
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		threadTable[tid].ev.Signal()
 		return 1
 	}
 
 	m.owner = 0
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 1
 }
 
@@ -598,7 +595,7 @@ func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 		}
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	for id := uintptr(1); id < maxQueues; id++ {
 		if !queueTable[id].inUse {
 			queueTable[id] = queueSlot{
@@ -607,11 +604,11 @@ func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 				itemSize: itemSize,
 				cap:      queueLen,
 			}
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			return unsafe.Pointer(id)
 		}
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	if storage != nil {
 		sigoOsiFree(storage)
 	}
@@ -624,10 +621,10 @@ func sigoOsiQueueDelete(queue unsafe.Pointer) {
 	if id == 0 || id >= maxQueues {
 		return
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	storage := queueTable[id].storage
 	queueTable[id] = queueSlot{}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	if storage != nil {
 		sigoOsiFree(storage)
 	}
@@ -644,10 +641,10 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 		return 0
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	q := &queueTable[id]
 	if !q.inUse {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 
@@ -658,7 +655,7 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 		}
 		threadTable[rxTid].itemPtr = nil
 		threadTable[rxTid].granted = true
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		threadTable[rxTid].ev.Signal()
 		return 1
 	}
@@ -680,12 +677,12 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 			cMemcpy(q.slotPtr(dstIdx), item, uintptr(q.itemSize))
 		}
 		q.count++
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 
-	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
-		rv32.EnableInterrupts(state)
+	if blockTimeTick == 0 || state != 0 || inInterrupt() {
+		osUnlock(state)
 		return 0
 	}
 
@@ -696,12 +693,12 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 	ts.granted = false
 	ts.waiting = true
 	q.txWaiters.push(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	ts.ev.Clear()
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	alreadyGranted := ts.granted
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	if !alreadyGranted {
 		if blockTimeTick == osiTimeBlocking {
@@ -711,15 +708,15 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 		}
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	ts.waiting = false
 	ts.itemPtr = nil
 	if ts.granted {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 	q.txWaiters.remove(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 0
 }
 
@@ -752,10 +749,10 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 		return 0
 	}
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	q := &queueTable[id]
 	if !q.inUse {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 0
 	}
 
@@ -786,17 +783,17 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 			q.count++
 			tx.itemPtr = nil
 			tx.granted = true
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			tx.ev.Signal()
 			return 1
 		}
 
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 
-	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
-		rv32.EnableInterrupts(state)
+	if blockTimeTick == 0 || state != 0 || inInterrupt() {
+		osUnlock(state)
 		return 0
 	}
 
@@ -806,12 +803,12 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	ts.granted = false
 	ts.waiting = true
 	q.rxWaiters.push(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	ts.ev.Clear()
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	alreadyGranted := ts.granted
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	if !alreadyGranted {
 		if blockTimeTick == osiTimeBlocking {
@@ -821,15 +818,15 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 		}
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	ts.waiting = false
 	ts.itemPtr = nil
 	if ts.granted {
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return 1
 	}
 	q.rxWaiters.remove(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return 0
 }
 
@@ -846,9 +843,9 @@ func sigoOsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
 	if id == 0 || id >= maxQueues {
 		return 0
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	n := queueTable[id].count
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return n
 }
 
@@ -884,15 +881,15 @@ func sigoOsiWifiDeleteQueue(staticQueue unsafe.Pointer) {
 
 //sigo:export sigoOsiEventGroupCreate _sigo_osi_event_group_create
 func sigoOsiEventGroupCreate() unsafe.Pointer {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	for id := uintptr(1); id < maxEventGroups; id++ {
 		if !eventGroupTable[id].inUse {
 			eventGroupTable[id] = eventGroupSlot{inUse: true}
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			return unsafe.Pointer(id)
 		}
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	panic("esp32/radio: event group table exhausted")
 }
 
@@ -902,9 +899,9 @@ func sigoOsiEventGroupDelete(eg unsafe.Pointer) {
 	if id == 0 || id >= maxEventGroups {
 		return
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	eventGroupTable[id] = eventGroupSlot{}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 func egMatches(bits, mask uint32, waitAll bool) bool {
@@ -924,7 +921,7 @@ func sigoOsiEventGroupSetBits(eg unsafe.Pointer, bits uint32) uint32 {
 	var wakeCount int
 	var clearMask uint32
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	e := &eventGroupTable[id]
 	e.bits |= bits
 	cur := e.bits
@@ -947,7 +944,7 @@ func sigoOsiEventGroupSetBits(eg unsafe.Pointer, bits uint32) uint32 {
 	}
 	e.bits &^= clearMask
 	res := e.bits
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	for i := 0; i < wakeCount; i++ {
 		threadTable[toWake[i]].ev.Signal()
@@ -961,10 +958,10 @@ func sigoOsiEventGroupClearBits(eg unsafe.Pointer, bits uint32) uint32 {
 	if id == 0 || id >= maxEventGroups {
 		return 0
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	prev := eventGroupTable[id].bits
 	eventGroupTable[id].bits &^= bits
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return prev
 }
 
@@ -977,19 +974,19 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 	clear := clearOnExit != 0
 	waitAll := waitForAllBits != 0
 
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	e := &eventGroupTable[id]
 	if egMatches(e.bits, bitsToWaitFor, waitAll) {
 		res := e.bits
 		if clear {
 			e.bits &^= bitsToWaitFor
 		}
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return res
 	}
-	if blockTimeTick == 0 || state != 0 || rv32.InInterrupt() {
+	if blockTimeTick == 0 || state != 0 || inInterrupt() {
 		res := e.bits
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return res
 	}
 
@@ -1002,12 +999,12 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 	ts.granted = false
 	ts.waiting = true
 	e.waiters.push(tid)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	ts.ev.Clear()
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	alreadyGranted := ts.granted
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	if !alreadyGranted {
 		if blockTimeTick == osiTimeBlocking {
@@ -1017,16 +1014,16 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 		}
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	ts.waiting = false
 	if ts.granted {
 		res := ts.egResult
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		return res
 	}
 	e.waiters.remove(tid)
 	res := e.bits
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return res
 }
 
@@ -1105,24 +1102,24 @@ func sigoOsiFree(ptr unsafe.Pointer) {
 
 //sigo:stacksize 16384
 func runRadioTask(slotIdx uintptr) {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	fn := taskTable[slotIdx].fn
 	param := taskTable[slotIdx].param
 	taskTable[slotIdx].g = uintptr(runtimeGetgPtr())
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	if fn != nil {
 		cRadioCallTask(fn, param)
 	}
 
-	state = rv32.DisableInterrupts()
+	state = osLock()
 	taskTable[slotIdx] = taskSlot{}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 //sigo:export sigoOsiTaskCreatePinned _sigo_osi_task_create_pinned
 func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, param unsafe.Pointer, prio uint32, taskHandle unsafe.Pointer, coreID uint32) int32 {
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	var slot uintptr
 	for id := uintptr(1); id < maxTasks; id++ {
 		if !taskTable[id].inUse {
@@ -1135,7 +1132,7 @@ func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, p
 			break
 		}
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	if slot == 0 {
 		return 0
 	}
@@ -1147,9 +1144,9 @@ func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, p
 	//sigo:stacksize 16384
 	go runRadioTask(slot)
 	for {
-		state := rv32.DisableInterrupts()
+		state := osLock()
 		started := !taskTable[slot].inUse || taskTable[slot].g != 0
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		if started {
 			break
 		}
@@ -1169,22 +1166,22 @@ func sigoOsiTaskDelete(taskHandle unsafe.Pointer) {
 	h := uintptr(taskHandle)
 
 	if h == 0 || h == me {
-		state := rv32.DisableInterrupts()
+		state := osLock()
 		for id := uintptr(1); id < maxTasks; id++ {
 			if taskTable[id].inUse && taskTable[id].g == me {
 				taskTable[id] = taskSlot{}
 			}
 		}
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		runtime.Goexit()
 		return
 	}
 
 	if h < maxTasks {
-		state := rv32.DisableInterrupts()
+		state := osLock()
 		isSelf := taskTable[h].inUse && taskTable[h].g == me
 		taskTable[h] = taskSlot{}
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 		if isSelf {
 			runtime.Goexit()
 		}
@@ -1208,14 +1205,14 @@ func sigoOsiTaskMsToTick(ms uint32) int32 {
 //sigo:export sigoOsiTaskGetCurrent _sigo_osi_task_get_current
 func sigoOsiTaskGetCurrent() unsafe.Pointer {
 	me := uintptr(runtimeGetgPtr())
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	for id := uintptr(1); id < maxTasks; id++ {
 		if taskTable[id].inUse && taskTable[id].g == me {
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			return unsafe.Pointer(id)
 		}
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 	return unsafe.Pointer(me)
 }
 
@@ -1252,8 +1249,8 @@ func timerLoop() {
 		var hasWait bool
 		var waitUs uint64
 
-		now := esp32c3.Micros()
-		state := rv32.DisableInterrupts()
+		now := micros()
+		state := osLock()
 		for id := uintptr(1); id < maxTimers; id++ {
 			t := &timerTable[id]
 			if !t.inUse || !t.armed {
@@ -1275,7 +1272,7 @@ func timerLoop() {
 				waitUs = rem
 			}
 		}
-		rv32.EnableInterrupts(state)
+		osUnlock(state)
 
 		if fireFn != nil {
 			cRadioCallTimer(fireFn, fireArg)
@@ -1290,7 +1287,7 @@ func timerLoop() {
 		d := time.Duration(waitUs) * time.Microsecond
 		if d < time.Millisecond {
 			if waitUs <= 250 {
-				esp32c3.DelayMicros(uint32(waitUs))
+				delayMicros(uint32(waitUs))
 				continue
 			}
 			d = time.Millisecond
@@ -1325,7 +1322,7 @@ func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 	ensureTimerLoop()
 
 	et := (*etsTimerC)(ptimer)
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	id := findTimerSlotLocked(ptimer)
 	if id == 0 {
 		for i := uintptr(1); i < maxTimers; i++ {
@@ -1335,7 +1332,7 @@ func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 			}
 		}
 		if id == 0 {
-			rv32.EnableInterrupts(state)
+			osUnlock(state)
 			panic("esp32/radio: timer table exhausted")
 		}
 	}
@@ -1350,7 +1347,7 @@ func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 	et.period = 0
 	et.fn = nil
 	et.priv = unsafe.Pointer(id)
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 //sigo:export sigoOsiTimerArmUs _sigo_osi_timer_arm_us
@@ -1360,8 +1357,8 @@ func sigoOsiTimerArmUs(ptimer unsafe.Pointer, us uint32, repeat bool) {
 	}
 	ensureTimerLoop()
 
-	now := esp32c3.Micros()
-	state := rv32.DisableInterrupts()
+	now := micros()
+	state := osLock()
 	id := findTimerSlotLocked(ptimer)
 	if id != 0 {
 		t := &timerTable[id]
@@ -1370,7 +1367,7 @@ func sigoOsiTimerArmUs(ptimer unsafe.Pointer, us uint32, repeat bool) {
 		t.repeat = repeat
 		t.armed = true
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 
 	timerWakeEv.Signal()
 }
@@ -1389,12 +1386,12 @@ func sigoOsiTimerDisarm(ptimer unsafe.Pointer) {
 	if ptimer == nil {
 		return
 	}
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	id := findTimerSlotLocked(ptimer)
 	if id != 0 {
 		timerTable[id].armed = false
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 //sigo:export sigoOsiTimerDone _sigo_osi_timer_done
@@ -1403,13 +1400,13 @@ func sigoOsiTimerDone(ptimer unsafe.Pointer) {
 		return
 	}
 	et := (*etsTimerC)(ptimer)
-	state := rv32.DisableInterrupts()
+	state := osLock()
 	id := findTimerSlotLocked(ptimer)
 	if id != 0 {
 		timerTable[id] = timerSlot{}
 		et.priv = nil
 	}
-	rv32.EnableInterrupts(state)
+	osUnlock(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -1448,7 +1445,7 @@ func sigoOsiSlowclkCalGet() uint32 {
 
 //sigo:export sigoOsiLogTimestamp _sigo_osi_log_timestamp
 func sigoOsiLogTimestamp() uint32 {
-	return uint32(esp32c3.Micros() / 1000)
+	return uint32(micros() / 1000)
 }
 
 //sigo:export sigoOsiPhyEnableClock _sigo_osi_phy_enable_clock
