@@ -8,9 +8,17 @@ import (
 	"unsafe"
 
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840"
+	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/crypto"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/radio"
 	regRadio "pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/reg/radio"
+	pmesh "pkg.si-go.dev/drivers/protocol/bluetooth/mesh"
 )
+
+// Node is a Bluetooth Mesh node on the nRF52840: the portable stack over a
+// RadioBearer with NRF_ECB AES.
+type Node = pmesh.Node[*RadioBearer, crypto.ECB]
+
+var _ pmesh.Bearer = (*RadioBearer)(nil)
 
 const (
 	bleAdvAccessAddr uint32 = 0x8E89BED6
@@ -160,44 +168,44 @@ func (b *RadioBearer) SendAD(adType uint8, payload []byte) error {
 }
 
 // Poll listens on BLE advertising channels 37/38/39 for up to windowPerChannel
-// and dispatches any received ADTypeMeshMessage (0x2A) frames to node.HandleNetworkPDU,
+// and dispatches any received ADTypeMeshMessage (0x2A) frames to node.HandleAdvertisingPDU,
 // returning the number of valid Mesh AD structures observed.
-func (b *RadioBearer) Poll(node *Node[*RadioBearer], windowPerChannel time.Duration) (int, error) {
+//
+// The bearer lock covers only channel setup and the hardware receive. Each
+// advertisement is copied out before the lock is released, so the node can
+// relay or publish through SendAD on this same bearer while handling it.
+func (b *RadioBearer) Poll(node *Node, windowPerChannel time.Duration) (int, error) {
 	if windowPerChannel <= 0 {
 		windowPerChannel = 15 * time.Millisecond
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.opened {
+	opened := b.opened
+	b.mu.Unlock()
+	if !opened {
 		return 0, ErrUnprovisioned
 	}
 
 	winUs := uint32(windowPerChannel / time.Microsecond)
 	received := 0
 	for _, c := range primaryAdvChans {
+		var pdu [pmesh.MaxAdvertisingPDU]byte
+		n := 0
+		b.mu.Lock()
+		if !b.opened {
+			b.mu.Unlock()
+			break
+		}
 		b.configureBLEAdvChannelLocked(c.ch, c.freq)
 		_, crcOK, err := radio.ReceivePacket(unsafe.Pointer(&b.rxBuf[0]), winUs)
-		if err != nil || !crcOK {
-			continue
-		}
-		pduLen := int(b.rxBuf[1] & 0x3F)
-		if pduLen < 8 || 2+pduLen > len(b.rxBuf) {
-			continue
-		}
-		ad := b.rxBuf[8 : 2+pduLen]
-		for len(ad) >= 2 {
-			fieldLen := int(ad[0])
-			if fieldLen == 0 || 1+fieldLen > len(ad) {
-				break
+		if err == nil && crcOK {
+			pduLen := int(b.rxBuf[1] & 0x3F)
+			if pduLen >= 8 && 2+pduLen <= len(b.rxBuf) {
+				n = copy(pdu[:], b.rxBuf[:2+pduLen])
 			}
-			adType := ad[1]
-			body := ad[2 : 1+fieldLen]
-			if adType == ADTypeMeshMessage && node != nil {
-				if err := node.HandleNetworkPDU(body); err == nil {
-					received++
-				}
-			}
-			ad = ad[1+fieldLen:]
+		}
+		b.mu.Unlock()
+		if n > 0 {
+			received += node.HandleAdvertisingPDU(pdu[:n])
 		}
 	}
 	return received, nil

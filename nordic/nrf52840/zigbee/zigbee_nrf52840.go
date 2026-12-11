@@ -3,9 +3,15 @@
 package zigbee
 
 import (
+	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/crypto"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/radio"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/ieee802154"
+	pzigbee "pkg.si-go.dev/drivers/protocol/zigbee"
 )
+
+// Node is the Zigbee node a Device runs: the portable stack over the
+// nRF52840 MAC with NRF_ECB AES.
+type Node = pzigbee.Node[*ieee802154.Device, crypto.ECB]
 
 // HardwareConfig configures an nRF52840 Zigbee PRO / 3.0 radio and network node.
 type HardwareConfig struct {
@@ -32,7 +38,7 @@ func DefaultHardwareConfig() HardwareConfig {
 // to a Zigbee PRO / 3.0 NWK/APS/ZCL Node.
 type Device struct {
 	MAC  *ieee802154.Device
-	Node *Node[*ieee802154.Device]
+	Node *Node
 }
 
 // NewDevice constructs an nRF52840 Zigbee PRO / 3.0 hardware controller.
@@ -56,7 +62,7 @@ func NewDevice(cfg HardwareConfig) (*Device, error) {
 	}
 	return &Device{
 		MAC:  mac,
-		Node: NewNode(mac, cfg.Network),
+		Node: pzigbee.NewNode(mac, crypto.ECB{}, cfg.Network),
 	}, nil
 }
 

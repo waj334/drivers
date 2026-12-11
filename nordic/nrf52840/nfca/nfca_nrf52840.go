@@ -6,8 +6,14 @@ import (
 	"sync"
 	"unsafe"
 
+	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/nfct"
+	"pkg.si-go.dev/drivers/protocol/nfc/ndef"
+	"pkg.si-go.dev/drivers/protocol/nfc/type2"
+	"pkg.si-go.dev/drivers/protocol/nfc/type4"
 )
+
+var _ ndef.Publisher = (*Device)(nil)
 
 // TagMode selects NFC Forum Type 2 Tag or Type 4A (ISO-DEP) Tag emulation.
 type TagMode uint8
@@ -31,9 +37,9 @@ type Device struct {
 	mu      sync.Mutex
 	cfg     Config
 	started bool
-	t2      Type2Tag
-	t4      Type4ATag
-	ndefBuf [MaxType4NDEFSize]byte
+	t2      type2.Tag
+	t4      type4.Tag
+	ndefBuf [type4.MaxNDEFSize]byte
 }
 
 // New creates a new nRF52840 NFC-A Tag controller.
@@ -43,11 +49,11 @@ func New(cfg Config) *Device {
 
 // Start encodes records into an NDEF Message, initializes the selected Type 2 or
 // Type 4A Tag memory, and arms NRF_NFCT on pins NFC1 (P0.09) and NFC2 (P0.10).
-func (d *Device) Start(records []Record) error {
+func (d *Device) Start(records []ndef.Record) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	n, err := EncodeMessage(records, d.ndefBuf[:])
+	n, err := ndef.EncodeMessage(records, d.ndefBuf[:])
 	if err != nil {
 		return err
 	}
@@ -99,17 +105,53 @@ func (d *Device) Stop() {
 }
 
 // UpdateRecords replaces the tag's active NDEF message with records.
-func (d *Device) UpdateRecords(records []Record) error {
+//
+// The message is encoded into scratch storage first. While the tag is
+// started, the NFCT interrupt is masked only for the copy into tag memory, so
+// a reader never sees a partly written message.
+func (d *Device) UpdateRecords(records []ndef.Record) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	n, err := EncodeMessage(records, d.ndefBuf[:])
+	n, err := ndef.EncodeMessage(records, d.ndefBuf[:])
 	if err != nil {
 		return err
 	}
-	if d.cfg.Mode == ModeType4A {
-		return d.t4.SetNDEFMessage(d.ndefBuf[:n])
+	return d.publishLocked(d.ndefBuf[:n])
+}
+
+// SetNDEFMessage replaces the tag's active NDEF message with an already
+// encoded message (ndef.Publisher). Like UpdateRecords it is atomic with
+// respect to the reader.
+func (d *Device) SetNDEFMessage(msg []byte) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.publishLocked(msg)
+}
+
+// NDEFMessage copies the tag's current NDEF message, including one a reader
+// wrote, into dst (ndef.Publisher).
+func (d *Device) NDEFMessage(dst []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.started {
+		nrf52840.IrqNfct.Disable()
+		defer nrf52840.IrqNfct.Enable()
 	}
-	return d.t2.SetNDEFMessage(d.ndefBuf[:n])
+	if d.cfg.Mode == ModeType4A {
+		return d.t4.NDEFMessage(dst)
+	}
+	return d.t2.NDEFMessage(dst)
+}
+
+func (d *Device) publishLocked(msg []byte) error {
+	if d.started {
+		nrf52840.IrqNfct.Disable()
+		defer nrf52840.IrqNfct.Enable()
+	}
+	if d.cfg.Mode == ModeType4A {
+		return d.t4.SetNDEFMessage(msg)
+	}
+	return d.t2.SetNDEFMessage(msg)
 }
 
 // UID returns the active 7-byte NFCID1 programmed into NRF_NFCT.

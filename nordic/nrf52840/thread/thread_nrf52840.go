@@ -3,9 +3,15 @@
 package thread
 
 import (
+	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/crypto"
 	"pkg.si-go.dev/chip/arm/cortexm/platform/nordic/nrf52840/hal/radio"
 	"pkg.si-go.dev/drivers/nordic/nrf52840/ieee802154"
+	pthread "pkg.si-go.dev/drivers/protocol/thread"
 )
+
+// Node is the Thread node a Device runs: the portable stack over the
+// nRF52840 MAC with NRF_ECB AES.
+type Node = pthread.Node[*ieee802154.Device, crypto.ECB]
 
 // HardwareConfig configures an nRF52840 Thread 1.3 radio and network node.
 type HardwareConfig struct {
@@ -31,7 +37,7 @@ func DefaultHardwareConfig() HardwareConfig {
 // and a Thread 1.3 6LoWPAN/UDP/MLE Node.
 type Device struct {
 	MAC  *ieee802154.Device
-	Node *Node[*ieee802154.Device]
+	Node *Node
 }
 
 // NewDevice constructs an nRF52840 Thread 1.3 hardware controller.
@@ -53,7 +59,7 @@ func NewDevice(cfg HardwareConfig) (*Device, error) {
 	}
 	return &Device{
 		MAC:  mac,
-		Node: NewNode(mac, cfg.Network),
+		Node: pthread.NewNode(mac, crypto.ECB{}, cfg.Network),
 	}, nil
 }
 
