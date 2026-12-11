@@ -142,11 +142,14 @@ func hmacSHA256(key, msg []byte) [32]byte {
 
 // DeriveThreadKeys derives the 128-bit MLE Key and 128-bit IEEE 802.15.4 MAC Key
 // from a 128-bit Thread Network Master Key and 32-bit Key Sequence Counter
-// per Thread 1.3 Specification §7.1.2 (HMAC-SHA256(MasterKey, KeySeqCounter)).
+// per Thread 1.3 Specification §7.1.2: HMAC-SHA256(MasterKey, KeySeqCounter || "Thread"),
+// MLE Key = first 16 bytes, MAC Key = last 16 bytes.
 func DeriveThreadKeys(masterKey [16]byte, keySequence uint32) (mleKey [16]byte, macKey [16]byte) {
-	var seqBytes [4]byte
-	binary.BigEndian.PutUint32(seqBytes[:], keySequence)
-	digest := hmacSHA256(masterKey[:], seqBytes[:])
+	// HMAC input: key sequence (big-endian) || "Thread" (Thread 1.3 §7.1.2;
+	// OpenThread KeyManager::ComputeKeys).
+	in := [10]byte{4: 'T', 5: 'h', 6: 'r', 7: 'e', 8: 'a', 9: 'd'}
+	binary.BigEndian.PutUint32(in[0:4], keySequence)
+	digest := hmacSHA256(masterKey[:], in[:])
 	copy(mleKey[:], digest[0:16])
 	copy(macKey[:], digest[16:32])
 	return mleKey, macKey
@@ -225,7 +228,7 @@ type MLEMessage struct {
 }
 
 // EncodeMLEMessage formats and AES-128-CCM*-encrypts an MLE UDP payload (Security Suite 0x00,
-// KeyIdMode 2, SecurityLevel 5 Enc-MIC-32, authenticating SrcIID || DstIID || AuxSecHdr as AAD).
+// KeyIdMode 2, SecurityLevel 5 Enc-MIC-32, authenticating SrcIPv6 || DstIPv6 || AuxSecHdr as AAD).
 func EncodeMLEMessage[B aes.Block](b B, msg *MLEMessage, mleKey [16]byte, srcIP, dstIP [16]byte, dst []byte) (int, error) {
 	// Security Suite (1B = 0x00) + AuxSecHdr (1B SC + 4B FrameCounter + 4B KeySource + 1B KeyIndex = 10B) = 11B header.
 	if len(dst) < 16 {
@@ -250,11 +253,12 @@ func EncodeMLEMessage[B aes.Block](b B, msg *MLEMessage, mleKey [16]byte, srcIP,
 	}
 	plainLen := 1 + tlvLen
 
-	// AAD = SrcIP[8..15] || DstIP[8..15] || AuxSecHdr (dst[1..11])
-	var aad [26]byte
-	copy(aad[0:8], srcIP[8:16])
-	copy(aad[8:16], dstIP[8:16])
-	copy(aad[16:26], dst[1:11])
+	// AAD = SrcIPv6 || DstIPv6 || AuxSecHdr (dst[1..11]), as OpenThread
+	// Mle::ProcessMessageSecurity authenticates it.
+	var aad [42]byte
+	copy(aad[0:16], srcIP[:])
+	copy(aad[16:32], dstIP[:])
+	copy(aad[32:42], dst[1:11])
 
 	var srcIID [8]byte
 	copy(srcIID[:], srcIP[8:16])
@@ -295,10 +299,10 @@ func DecodeMLEMessage[B aes.Block](b B, udpPayload []byte, mleKey [16]byte, srcI
 	out.KeySequence = binary.BigEndian.Uint32(udpPayload[6:10])
 	out.KeyIndex = udpPayload[10]
 
-	var aad [26]byte
-	copy(aad[0:8], srcIP[8:16])
-	copy(aad[8:16], dstIP[8:16])
-	copy(aad[16:26], udpPayload[1:11])
+	var aad [42]byte
+	copy(aad[0:16], srcIP[:])
+	copy(aad[16:32], dstIP[:])
+	copy(aad[32:42], udpPayload[1:11])
 
 	var srcIID [8]byte
 	copy(srcIID[:], srcIP[8:16])
