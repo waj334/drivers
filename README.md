@@ -14,13 +14,28 @@ Peripheral, radio, display, security, USB, and inter-processor communication dri
 | [`espressif/esp32/bluetooth`](espressif/esp32/bluetooth) | Espressif ESP32-C3 / ESP32-S3 integrated radio | On-chip VHCI / RF (`esp32c3`, `esp32s3`) | Bluetooth Low Energy 5.0 H4 HCI controller driver with BLE advertising/scanning helpers and concurrent 2.4 GHz Wi-Fi coexistence |
 | [`microchip/winc`](microchip/winc) | Microchip ATWINC1500 | SPI | 2.4 GHz 802.11b/g/n Wi-Fi controller driver supporting both on-chip TCP/UDP/DNS sockets (`ModeNormal`, with optional `microchip/winc/tls` hardware TLS 1.2 offload) and raw 802.3 Ethernet bypass (`ModeEthernet`, `device.NetDevice`) |
 | [`nordic/nrf52840/bluetooth`](nordic/nrf52840/bluetooth) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB`/`CCM`/`AAR` (`nrf52840`) | Pure-Go Bluetooth Low Energy 5.4 Link Layer & H4 HCI controller (1M, 2M, Coded S=8/S=2 Long Range PHYs, Legacy/Extended/Periodic Advertising, CSA #2, AoA/AoD CTE, RPA privacy, scanning, and peripheral connections) |
-| [`nordic/nrf52840/mesh`](nordic/nrf52840/mesh) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB`/`CCM` (`nrf52840`) | Pure-Go Bluetooth Mesh Profile 1.0/1.1 stack (`s1`/`k1`–`k4` crypto, Network PDU encryption/obfuscation, RPL & managed-flooding relay, Unsegmented & Segmented Access messages, Secure Network Beacon, and PB-ADV/ADV bearer) |
-| [`nordic/nrf52840/ieee802154`](nordic/nrf52840/ieee802154) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `CCM` (`nrf52840`) | Pure-Go IEEE 802.15.4-2006/2015 250 kbps O-QPSK PHY & MAC (channels 11–26, unslotted CSMA-CA, CCA, Energy Detection scan, PAN/Short/EUI-64 filtering, 192 µs Immediate-ACK turnaround, and AES-128-CCM* MAC security) |
-| [`nordic/nrf52840/thread`](nordic/nrf52840/thread) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Pure-Go Thread 1.3 IPv6/6LoWPAN adaptation & Mesh Link Establishment stack (RFC 6282 IPHC/NHC-UDP compression, RFC 4944 FRAG1/FRAGN reassembly, RLOC16/link-local addressing, and AES-CCM* MLE on UDP 19788) |
-| [`nordic/nrf52840/zigbee`](nordic/nrf52840/zigbee) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Pure-Go Zigbee PRO / Zigbee 3.0 stack (Zigbee Beacons, AES-MMO key hashing, NWK Security Level 5 AES-128-CCM*, APS Data/ACK framing, and ZCL clusters incl. Basic, Identify, On/Off, and Temperature Measurement) |
+| [`nordic/nrf52840/mesh`](nordic/nrf52840/mesh) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB` (`nrf52840`) | BLE advertising bearer (ADV/PB-ADV) for the portable [`protocol/bluetooth/mesh`](protocol/bluetooth/mesh) stack, run on the `ECB` AES engine |
+| [`nordic/nrf52840/ieee802154`](nordic/nrf52840/ieee802154) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` + `ECB` (`nrf52840`) | IEEE 802.15.4 250 kbps O-QPSK PHY & MAC (channels 11–26, unslotted CSMA-CA, CCA, Energy Detection scan, address filtering, Immediate-ACK) implementing [`protocol/ieee802154`](protocol/ieee802154)`.Link` |
+| [`nordic/nrf52840/thread`](nordic/nrf52840/thread) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Runs the portable [`protocol/thread`](protocol/thread) stack on the nRF52840 MAC with `ECB` AES |
+| [`nordic/nrf52840/zigbee`](nordic/nrf52840/zigbee) | Nordic nRF52840 2.4 GHz radio | `nordic/nrf52840/ieee802154` (`nrf52840`) | Runs the portable [`protocol/zigbee`](protocol/zigbee) stack on the nRF52840 MAC with `ECB` AES |
 | [`nordic/nrf52840/ant`](nordic/nrf52840/ant) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` (`nrf52840`) | Pure-Go 2.4 GHz ANT 1 Mbps GFSK driver (8 logical channels, Master/Slave channel periods, wildcard Slave Channel ID pairing, Broadcast, Acknowledged, and multi-packet Burst transfers) |
 | [`nordic/nrf52840/esb`](nordic/nrf52840/esb) | Nordic nRF52840 2.4 GHz radio | On-chip `NRF_RADIO` (`nrf52840`) | Pure-Go Nordic Enhanced ShockBurst (1M/2M GFSK, 8 address pipes, 1–252 B dynamic payloads, PTX auto-retransmit, PRX auto-ACK with piggybacked payloads) and raw 2360–2500 MHz proprietary GFSK transceiver |
-| [`nordic/nrf52840/nfca`](nordic/nrf52840/nfca) | Nordic nRF52840 13.56 MHz NFCT | On-chip `NRF_NFCT` (`nrf52840`) | Pure-Go NFC-A (ISO/IEC 14443-3A) NFC Forum Type 2 Tag (NTAG READ/WRITE + 4-bit ACK/NAK) and Type 4A ISO-DEP (RATS/ATS + ISO 7816-4 APDUs) emulator with zero-alloc NDEF Record/Message codec |
+| [`nordic/nrf52840/nfca`](nordic/nrf52840/nfca) | Nordic nRF52840 13.56 MHz NFCT | On-chip `NRF_NFCT` (`nrf52840`) | NFC-A tag front end for the portable [`protocol/nfc/type2`](protocol/nfc/type2) and [`type4`](protocol/nfc/type4) emulators; implements `ndef.Publisher` |
+| [`digi/xbee`](digi/xbee) | Digi XBee 3 (Zigbee, 802.15.4, Thread firmware) | `hal/uart` or `hal/spi` + `hal/pin` | API frame transport (API mode 1/2 over UART, mode 1 over SPI with nATTN) and API layer (frame IDs, status matching, bounded indication queue); [`digi/xbee/zigbee`](digi/xbee/zigbee) implements `protocol/zigbee.APSData` |
+
+### Protocol stacks
+
+Portable, radio-independent stacks. AES runs on a `chip/core/hal/aes.Block`
+type parameter (`aes.Software{}` or a hardware engine such as the nRF52840
+`crypto.ECB{}`).
+
+| Package | Runs over | Description |
+| --- | --- | --- |
+| [`protocol/ieee802154`](protocol/ieee802154) | — | IEEE 802.15.4 frame codec, CCM* MAC security, the frame-level `Link` contract and the payload-level `Data` contract (`DataOverLink`) |
+| [`protocol/thread`](protocol/thread) | `ieee802154.Link` | Thread 1.3 6LoWPAN (RFC 6282 IPHC/NHC-UDP, RFC 4944 fragmentation) and MLE with OpenThread-compatible key derivation; `UDP` service contract |
+| [`protocol/zigbee`](protocol/zigbee) | `ieee802154.Link` | Zigbee PRO / 3.0 beacons, AES-MMO, NWK Security Level 5, APS and ZCL; `APSData` and `EndpointRegistrar` contracts and a generic ZCL `Client` |
+| [`protocol/bluetooth/mesh`](protocol/bluetooth/mesh) | `mesh.Bearer` | Bluetooth Mesh Profile 1.0/1.1 network, transport and access layers; `Access` contract and `GenericOnOff` client |
+| [`protocol/nfc/ndef`](protocol/nfc/ndef), [`type2`](protocol/nfc/type2), [`type4`](protocol/nfc/type4) | — | NDEF codec and `Publisher` contract; Type 2 tag `Image`/`Tag`; Type 4 tag with ISO-DEP framing and a direct `HandleAPDU` entry |
 
 ### Sensors & Inertial Measurement Units
 
