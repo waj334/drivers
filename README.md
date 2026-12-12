@@ -63,7 +63,7 @@ type parameter (`aes.Software{}` or a hardware engine such as the nRF52840
 | [`goodix/gt911`](goodix/gt911) | Goodix GT911 | `hal/i2c` + `hal/pin` | Capacitive multi-touch controller driver with configuration verification and touch-point readout |
 | [`core/display`](core/display) | Generic framebuffer | Software / DMA2D / LTDC | Framebuffer surface descriptors and pixel-format metadata |
 | [`core/primitives`](core/primitives) | Generic 2D geometry | Pure Go | Generic `Point`, `Size`, and `Rect` primitives over integer and floating-point coordinates |
-| [`core/primitives/color`](core/primitives/color) | Packed pixel colors | Pure Go (ISR-safe) | Allocation-free RGBA color type and conversions for `ARGB8888`, `RGB888`, `RGB565`, `ARGB1555`, and `ARGB4444` |
+| [`core/primitives/color`](core/primitives/color) | Packed pixel colors | Pure Go (ISR-safe) | Allocation-free RGBA color type and conversions for `ARGB8888`, `RGB888`, `RGB565`, `ARGB1555`, and `ARGB4444`, plus an `RGBW` type for white-channel emitters (white extraction, integer `Scale8`) |
 
 ### USB, Bootloaders & Inter-Processor Communication
 
