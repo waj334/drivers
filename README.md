@@ -65,6 +65,13 @@ type parameter (`aes.Software{}` or a hardware engine such as the nRF52840
 | [`core/primitives`](core/primitives) | Generic 2D geometry | Pure Go | Generic `Point`, `Size`, and `Rect` primitives over integer and floating-point coordinates |
 | [`core/primitives/color`](core/primitives/color) | Packed pixel colors | Pure Go (ISR-safe) | Allocation-free RGBA color type and conversions for `ARGB8888`, `RGB888`, `RGB565`, `ARGB1555`, and `ARGB4444`, plus an `RGBW` type for white-channel emitters (white extraction, integer `Scale8`) |
 
+### LEDs
+
+| Package | Device | Bus / Peripheral | Description |
+| --- | --- | --- | --- |
+| [`worldsemi/ws2812`](worldsemi/ws2812) | WorldSemi WS2812 / WS2812B / WS2813, SK6812 RGB & RGBW | `ws2812.Transport` (built-in `hal/spi` transport) | Zero-allocation addressable LED strip driver with configurable color order, RGBW, brightness scaling, and latch timing, generic over a transport that produces the 800 kHz waveform |
+| [`worldsemi/ws2812/pio`](worldsemi/ws2812/pio) | WS2812-family strips | PIO (`rp2350`, optional DMA) | `ws2812.Transport` on an RP2350 PIO state machine |
+
 ### USB, Bootloaders & Inter-Processor Communication
 
 | Package | Function | Interface | Description |
