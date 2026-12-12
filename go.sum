@@ -1,6 +1,4 @@
 golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b h1:M2rDM6z3Fhozi9O7NWsxAkg/yqS/lQJ6PmkyIV3YP+o=
 golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b/go.mod h1:3//PLf8L/X+8b4vuAfHzxeRUl04Adcb341+IGKfnqS8=
-pkg.si-go.dev/chip v0.0.0-20261203140038-3cbbb6fba554 h1:YmqdM+DJ+hEc5UhfPylD5mOwrxIjTo16btMe43Uvpm8=
-pkg.si-go.dev/chip v0.0.0-20261203140038-3cbbb6fba554/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
-pkg.si-go.dev/chip v0.0.0-20261210105430-6bcc1b5d9b5d h1:VsuGZTxhlzKiEVetIUFMZO+cu+9nY3NDsNrpzUSvlt8=
-pkg.si-go.dev/chip v0.0.0-20261210105430-6bcc1b5d9b5d/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
+pkg.si-go.dev/chip v0.0.0-20261211151227-959b2c997f19 h1:ggsxLdO80HFAOV1zHIHtuD3UvR2aKcZExmMbNpXjs4Y=
+pkg.si-go.dev/chip v0.0.0-20261211151227-959b2c997f19/go.mod h1:n7XNU0mvYv+UHFsYoNMRinFfUmcNR+HSDdXVMBQ9B18=
