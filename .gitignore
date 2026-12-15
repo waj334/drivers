@@ -37,3 +37,4 @@ go.work.sum
 /cypress/cyw4343w/example/arduinoGigaR1Wifi/bin/firmware.elf.dump.llvm.mlir
 /cypress/cyw4343w/example/arduinoGigaR1Wifi/bin/firmware.elf.dump.mlir
 /cypress/cyw4343w/example/arduinoGigaR1Wifi/bin/firmware.elf.dump.opt.ll
+*.iml
