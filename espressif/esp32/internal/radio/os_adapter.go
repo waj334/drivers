@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s3
+//go:build esp32c3 || esp32s2 || esp32s3
 
 package radio
 
@@ -589,7 +589,7 @@ func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 	}
 	var storage unsafe.Pointer
 	if itemSize > 0 {
-		storage = sigoOsiCalloc(uintptr(queueLen), uintptr(itemSize))
+		storage = sigoOsiCallocInternal(uintptr(queueLen), uintptr(itemSize))
 		if storage == nil {
 			return nil
 		}
@@ -855,7 +855,7 @@ func sigoOsiWifiCreateQueue(queueLen, itemSize int32) unsafe.Pointer {
 	if q == nil {
 		return nil
 	}
-	box := sigoOsiCalloc(2, unsafe.Sizeof(uintptr(0)))
+	box := sigoOsiCallocInternal(2, unsafe.Sizeof(uintptr(0)))
 	if box == nil {
 		sigoOsiQueueDelete(q)
 		return nil
@@ -1075,6 +1075,9 @@ func sigoOsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 		sigoOsiFree(ptr)
 		return nil
 	}
+	if isInternalPtr(ptr) {
+		return sigoOsiReallocInternal(ptr, size)
+	}
 	p := cRealloc(ptr, size)
 	if p == nil && !inAtomicContext() {
 		runtime.GC()
@@ -1087,6 +1090,10 @@ func sigoOsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 //sigo:section .iram1
 func sigoOsiFree(ptr unsafe.Pointer) {
 	if ptr == nil {
+		return
+	}
+	if isInternalPtr(ptr) {
+		sigoInternalFree(ptr)
 		return
 	}
 	if inAtomicContext() {
@@ -1433,10 +1440,14 @@ func sigoOsiWifiResetMac() {
 }
 
 //sigo:export sigoOsiWifiClockEnable _sigo_osi_wifi_clock_enable
-func sigoOsiWifiClockEnable() {}
+func sigoOsiWifiClockEnable() {
+	EnableWifiClock()
+}
 
 //sigo:export sigoOsiWifiClockDisable _sigo_osi_wifi_clock_disable
-func sigoOsiWifiClockDisable() {}
+func sigoOsiWifiClockDisable() {
+	DisableWifiClock()
+}
 
 //sigo:export sigoOsiSlowclkCalGet _sigo_osi_slowclk_cal_get
 func sigoOsiSlowclkCalGet() uint32 {

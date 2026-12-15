@@ -1,5 +1,5 @@
 // Package wifi drives the integrated 2.4 GHz IEEE 802.11b/g/n radio on
-// Espressif ESP32-C3 and ESP32-S3 SoCs using a Go OS adapter over
+// Espressif ESP32-C3, ESP32-S2, and ESP32-S3 SoCs using a Go OS adapter over
 // Espressif's Apache-2.0 radio, PHY, coexistence, and WPA supplicant libraries.
 //
 // Device implements device.NetDevice for station mode (and provides APDevice for

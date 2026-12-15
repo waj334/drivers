@@ -246,8 +246,8 @@ func TestArchiveManifest(t *testing.T) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if len(manifest.Archives) != 13 {
-		t.Fatalf("manifest has %d archives, want 13", len(manifest.Archives))
+	if len(manifest.Archives) != 24 {
+		t.Fatalf("manifest has %d archives, want 24", len(manifest.Archives))
 	}
 	for _, archive := range manifest.Archives {
 		t.Run(archive.Path, func(t *testing.T) {

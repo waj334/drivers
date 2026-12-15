@@ -111,6 +111,15 @@ func DisablePhyClock() {
 	phyClkCount.Add(-1)
 }
 
+// EnableWifiClock is a no-op on ESP32-C3; AcquireModem enables WIFI_CLK_EN.
+func EnableWifiClock() {}
+
+// DisableWifiClock is a no-op on ESP32-C3.
+func DisableWifiClock() {}
+
+// ChipRevisionMajor is unused on ESP32-C3.
+func ChipRevisionMajor() uint8 { return 0 }
+
 // ResetWifiMAC pulses the Wi-Fi MAC reset bit in APB_CTRL.WIFI_RST_EN.
 func ResetWifiMAC() {
 	state := rv32.DisableInterrupts()

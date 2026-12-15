@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s3
+//go:build esp32c3 || esp32s2 || esp32s3
 
 package radio
 
@@ -46,11 +46,18 @@ struct ets_timer {
 
 
 // Go-exported OS adapter & hardware callbacks.
+extern char     __heap_end;
+extern char     __internal_heap_start[];
+extern char     __internal_heap_end[];
+extern void     __real_free(void *ptr);
+extern void     _sigo_internal_free(void *ptr);
+
 extern uint32_t _sigo_phy_enter_critical(void);
 extern void     _sigo_phy_exit_critical(uint32_t level);
 extern bool     _sigo_interrupts_disabled(void);
 extern uint32_t _sigo_phy_dport_reg_read(uint32_t reg);
 extern uint32_t _sigo_phy_rtc_get_xtal(void);
+extern uint8_t  _sigo_phy_chip_rev_major(void);
 extern void     _sigo_fill_random(void *dst, uint32_t len);
 extern uint32_t _sigo_random_u32(void);
 extern int64_t  _sigo_timer_get_time_us(void);
@@ -69,7 +76,29 @@ extern int32_t  _sigo_osi_semphr_give_from_isr(void *semphr);
 extern void     _sigo_osi_task_delay(uint32_t tick);
 
 extern void*    _sigo_osi_malloc(size_t size);
+extern void*    _sigo_osi_malloc_internal(size_t size);
 extern void     _sigo_osi_free(void *ptr);
+
+// Route direct C free() calls from vendor blobs (e.g. libpp's hal_crypto.o) to
+// the internal-DRAM arena when ptr belongs to [__internal_heap_start, __internal_heap_end).
+void __attribute__((section(".iram1"))) __wrap_free(void *ptr) {
+    uintptr_t p = (uintptr_t)ptr;
+    if (p >= (uintptr_t)__internal_heap_start && p < (uintptr_t)__internal_heap_end) {
+        _sigo_internal_free(ptr);
+        return;
+    }
+    __real_free(ptr);
+}
+
+static inline uint32_t _sigo_radio_sbrk_free_bytes(void) {
+    void *brk = sbrk(0);
+    uintptr_t cur = (uintptr_t)brk;
+    uintptr_t end = (uintptr_t)&__heap_end;
+    if (end > cur) {
+        return (uint32_t)(end - cur);
+    }
+    return 0;
+}
 
 extern void     _sigo_osi_timer_disarm(void *timer);
 extern void     _sigo_osi_timer_done(void *ptimer);
@@ -177,6 +206,26 @@ int gettimeofday(struct timeval *tv, void *tz) {
     return 0;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S2
+static const esp_phy_init_data_t sigo_phy_init_data_default = { {
+    0x80, 0x00, 0x4e, 0x4e, 0x48, 0x48, 0x48, 0x48,
+    0x48, 0x48, 0x44, 0x44, 0x48, 0x48, 0x44, 0x42,
+    0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf1
+} };
+#else
 extern void phy_bbpll_en_usb(bool en);
 extern void phy_init_flag(void);
 
@@ -198,27 +247,40 @@ static const esp_phy_init_data_t sigo_phy_init_data_default = { {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 } };
+#endif
 
 static esp_phy_calibration_data_t sigo_phy_cal_data;
+#if !CONFIG_IDF_TARGET_ESP32S2
 static uint32_t sigo_phy_dig_regs[21];
+static bool     sigo_phy_has_dig_backup = false;
+#endif
 static int      sigo_phy_ref_count = 0;
 static bool     sigo_phy_calibrated = false;
-static bool     sigo_phy_has_dig_backup = false;
 
 void sigo_shared_phy_enable(void) {
     _sigo_osi_phy_enable_clock();
     if (sigo_phy_ref_count == 0) {
         if (sigo_phy_calibrated) {
             phy_wakeup_init();
+#if !CONFIG_IDF_TARGET_ESP32S2
             if (sigo_phy_has_dig_backup) {
                 phy_dig_reg_backup(false, sigo_phy_dig_regs);
                 sigo_phy_has_dig_backup = false;
             }
+#endif
         } else {
+#if CONFIG_IDF_TARGET_ESP32S2
+            phy_eco_version_sel(_sigo_phy_chip_rev_major());
+            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
+            uint32_t lvl = _sigo_phy_enter_critical();
+            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
+            _sigo_phy_exit_critical(lvl);
+#else
             phy_init_param_set(1);
             phy_bbpll_en_usb(true);
             memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
             register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
+#endif
             sigo_phy_calibrated = true;
         }
     }
@@ -229,8 +291,10 @@ void sigo_shared_phy_disable(void) {
     if (sigo_phy_ref_count > 0) {
         sigo_phy_ref_count--;
         if (sigo_phy_ref_count == 0) {
+#if !CONFIG_IDF_TARGET_ESP32S2
             phy_dig_reg_backup(true, sigo_phy_dig_regs);
             sigo_phy_has_dig_backup = true;
+#endif
             phy_close_rf();
             phy_xpd_tsens();
         }
@@ -241,8 +305,10 @@ void sigo_shared_phy_disable(void) {
 void _sigo_radio_phy_init_flag_reset(void) {
     sigo_phy_ref_count = 0;
     sigo_phy_calibrated = false;
+#if !CONFIG_IDF_TARGET_ESP32S2
     sigo_phy_has_dig_backup = false;
     phy_init_flag();
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -290,7 +356,7 @@ static coex_adapter_funcs_t sigo_coex_adapter_funcs = {
     ._semphr_take          = _sigo_osi_semphr_take,
     ._semphr_give          = _sigo_osi_semphr_give,
     ._is_in_isr            = _sigo_osi_is_in_isr,
-    ._malloc_internal      = _sigo_osi_malloc,
+    ._malloc_internal      = _sigo_osi_malloc_internal,
     ._free                 = _sigo_osi_free,
     ._esp_timer_get_time   = _sigo_timer_get_time_us,
     ._env_is_chip          = sigo_coex_env_is_chip,
@@ -399,4 +465,9 @@ func cRadioCallTask(fn, arg unsafe.Pointer) {
 
 func cRadioCallTimer(fn, arg unsafe.Pointer) {
 	C._sigo_radio_call_timer(fn, arg)
+}
+
+//sigo:section .iram1
+func cRadioSbrkFreeBytes() uint32 {
+	return uint32(C._sigo_radio_sbrk_free_bytes())
 }

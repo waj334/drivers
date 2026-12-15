@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s3
+//go:build esp32c3 || esp32s2 || esp32s3
 
 package wifi
 
@@ -113,7 +113,15 @@ extern void*    _sigo_osi_malloc(size_t size);
 extern void*    _sigo_osi_calloc(size_t nmemb, size_t size);
 extern void*    _sigo_osi_zalloc(size_t size);
 extern void*    _sigo_osi_realloc(void *ptr, size_t size);
+extern void*    _sigo_osi_malloc_internal(size_t size);
+extern void*    _sigo_osi_calloc_internal(size_t nmemb, size_t size);
+extern void*    _sigo_osi_zalloc_internal(size_t size);
+extern void*    _sigo_osi_realloc_internal(void *ptr, size_t size);
+extern uint32_t _sigo_osi_free_internal_heap_size(void);
 extern void     _sigo_osi_free(void *ptr);
+
+extern void     _sigo_osi_phy_enable_clock(void);
+extern void     _sigo_osi_phy_disable_clock(void);
 
 extern void     _sigo_osi_timer_arm(void *timer, uint32_t tmout, bool repeat);
 extern void     _sigo_osi_timer_disarm(void *timer);
@@ -189,11 +197,15 @@ void ftm_initiator_cleanup(void) {}
 // Wi-Fi PHY enable/disable wraps shared refcounted PHY calibration + Wi-Fi RX gate.
 static void sigo_wifi_phy_enable(void) {
     sigo_shared_phy_enable();
+#if !CONFIG_IDF_TARGET_ESP32S2
     phy_wifi_enable_set(1);
+#endif
 }
 
 static void sigo_wifi_phy_disable(void) {
+#if !CONFIG_IDF_TARGET_ESP32S2
     phy_wifi_enable_set(0);
+#endif
     sigo_shared_phy_disable();
 }
 
@@ -209,13 +221,7 @@ static int32_t __attribute__((section(".iram1"))) sigo_wifi_queue_send_from_isr(
 }
 
 static uint32_t sigo_get_free_heap_size(void) {
-    void *brk = sbrk(0);
-    uintptr_t cur = (uintptr_t)brk;
-    uintptr_t end = (uintptr_t)&__heap_end;
-    if (end > cur) {
-        return (uint32_t)(end - cur);
-    }
-    return 0;
+    return _sigo_osi_free_internal_heap_size();
 }
 
 static int sigo_get_random(uint8_t *buf, size_t len) {
@@ -321,6 +327,10 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._wifi_pm_sleep_lock_release              = sigo_noop_void,
     ._phy_disable                             = sigo_wifi_phy_disable,
     ._phy_enable                              = sigo_wifi_phy_enable,
+#if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_ESP_WIFI_TARGET_ESP32
+    ._phy_common_clock_enable                 = _sigo_osi_phy_enable_clock,
+    ._phy_common_clock_disable                = _sigo_osi_phy_disable_clock,
+#endif
     ._phy_update_country_info                 = sigo_phy_update_country_info,
     ._read_mac                                = _sigo_osi_read_mac,
     ._timer_arm                               = _sigo_osi_timer_arm,
@@ -353,14 +363,14 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._log_write                               = sigo_log_write,
     ._log_writev                              = sigo_log_writev,
     ._log_timestamp                           = _sigo_osi_log_timestamp,
-    ._malloc_internal                         = _sigo_osi_malloc,
-    ._realloc_internal                        = _sigo_osi_realloc,
-    ._calloc_internal                         = _sigo_osi_calloc,
-    ._zalloc_internal                         = _sigo_osi_zalloc,
-    ._wifi_malloc                             = _sigo_osi_malloc,
-    ._wifi_realloc                            = _sigo_osi_realloc,
-    ._wifi_calloc                             = _sigo_osi_calloc,
-    ._wifi_zalloc                             = _sigo_osi_zalloc,
+    ._malloc_internal                         = _sigo_osi_malloc_internal,
+    ._realloc_internal                        = _sigo_osi_realloc_internal,
+    ._calloc_internal                         = _sigo_osi_calloc_internal,
+    ._zalloc_internal                         = _sigo_osi_zalloc_internal,
+    ._wifi_malloc                             = _sigo_osi_malloc_internal,
+    ._wifi_realloc                            = _sigo_osi_realloc_internal,
+    ._wifi_calloc                             = _sigo_osi_calloc_internal,
+    ._wifi_zalloc                             = _sigo_osi_zalloc_internal,
     ._wifi_create_queue                       = _sigo_osi_wifi_create_queue,
     ._wifi_delete_queue                       = _sigo_osi_wifi_delete_queue,
     ._coex_init                               = sigo_coex_init_wrap,

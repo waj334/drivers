@@ -2182,3 +2182,6 @@ PROVIDE(strlcpy = 0x400013bc);
 PROVIDE(strstr = 0x40001254);
 PROVIDE(strcasecmp = 0x4000135c);
 PROVIDE(syscall_table_ptr = 0x3fceffd4);
+
+PROVIDE(__internal_heap_start = 0);
+PROVIDE(__internal_heap_end = 0);

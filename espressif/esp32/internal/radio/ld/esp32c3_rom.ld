@@ -1972,3 +1972,6 @@ PROVIDE(strstr = 0x40000378);
 PROVIDE(strcasecmp = 0x400003d0);
 PROVIDE(memchr = 0x400003c8);
 PROVIDE(syscall_table_ptr = 0x3fcdffe0);
+
+PROVIDE(__internal_heap_start = 0);
+PROVIDE(__internal_heap_end = 0);

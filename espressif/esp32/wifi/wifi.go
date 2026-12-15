@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s3
+//go:build esp32c3 || esp32s2 || esp32s3
 
 package wifi
 
@@ -156,6 +156,12 @@ func NewDefault() *Device {
 // APDevice returns a device.NetDevice backed by the SoftAP interface.
 func (d *Device) APDevice() device.NetDevice {
 	return &d.apDev
+}
+
+// FreeInternalRAM returns the number of free internal-DRAM bytes available to
+// the Wi-Fi MAC/DMA allocator.
+func FreeInternalRAM() int {
+	return radio.FreeInternalRAM()
 }
 
 // Init powers on the modem domain, initializes coexistence, WPA
