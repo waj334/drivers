@@ -21,9 +21,13 @@ type mockUSBController struct {
 	stopped    bool
 	addr       uint8
 	sofEnabled bool
-	sentBuf    [128]byte
+	sentBuf    [512]byte
 	sentLen    int
 	zlpCount   int
+	speed      usb.Speed
+	stallCount int
+	lastSendEP uint8
+	epSizes    [16]uint16
 }
 
 func (m *mockUSBController) SetCallbacks(cb usb.DeviceCallbacks) { m.cb = cb }
@@ -31,14 +35,17 @@ func (m *mockUSBController) Start() error                        { m.started = t
 func (m *mockUSBController) Stop()                               { m.stopped = true }
 func (m *mockUSBController) SetAddress(addr uint8)               { m.addr = addr }
 func (m *mockUSBController) EnableSOF(enabled bool)              { m.sofEnabled = enabled }
-func (m *mockUSBController) ConfigureEndpoint(uint8, usb.EndpointType, bool, bool, uint16) {
+func (m *mockUSBController) ConfigureEndpoint(ep uint8, _ usb.EndpointType, _, _ bool, mps uint16) {
+	m.epSizes[ep] = mps
 }
 func (m *mockUSBController) ArmOut(uint8) {}
-func (m *mockUSBController) Send(_ uint8, data []byte, _ bool) {
+func (m *mockUSBController) Send(ep uint8, data []byte, _ bool) {
+	m.lastSendEP = ep
 	m.sentLen = copy(m.sentBuf[:], data)
 }
-func (m *mockUSBController) SendZLP(uint8) { m.zlpCount++ }
-func (m *mockUSBController) Stall(uint8)   {}
+func (m *mockUSBController) SendZLP(uint8)    { m.zlpCount++ }
+func (m *mockUSBController) Stall(uint8)      { m.stallCount++ }
+func (m *mockUSBController) Speed() usb.Speed { return m.speed }
 func (m *mockUSBController) SerialNumber(dst []byte) int {
 	return copy(dst, "DEADBEEF01234567")
 }

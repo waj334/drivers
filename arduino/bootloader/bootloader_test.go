@@ -18,11 +18,12 @@ func (s *stubUSB) SetAddress(uint8)                    {}
 func (s *stubUSB) EnableSOF(bool)                      {}
 func (s *stubUSB) ConfigureEndpoint(uint8, usb.EndpointType, bool, bool, uint16) {
 }
-func (s *stubUSB) ArmOut(uint8)                   {}
-func (s *stubUSB) Send(uint8, []byte, bool)       {}
-func (s *stubUSB) SendZLP(uint8)                  {}
-func (s *stubUSB) Stall(uint8)                    {}
-func (s *stubUSB) SerialNumber(dst []byte) int    { return copy(dst, "0123456789ABCDEF") }
+func (s *stubUSB) ArmOut(uint8)                {}
+func (s *stubUSB) Send(uint8, []byte, bool)    {}
+func (s *stubUSB) SendZLP(uint8)               {}
+func (s *stubUSB) Stall(uint8)                 {}
+func (s *stubUSB) Speed() usb.Speed            { return usb.FullSpeed }
+func (s *stubUSB) SerialNumber(dst []byte) int { return copy(dst, "0123456789ABCDEF") }
 
 func TestEnableAutoResetPassesMagic(t *testing.T) {
 	ctrl := &stubUSB{}
