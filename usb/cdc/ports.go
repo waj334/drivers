@@ -128,10 +128,10 @@ type Port[ControllerT usb.DeviceController] struct {
 	index uint8
 	cfg   PortConfig
 
-	rxBuffer ringbuffer.RingBuffer
-	txBuffer ringbuffer.RingBuffer
-	rxMutex  sync.Mutex
-	txMutex  sync.Mutex
+	rxBuffer  ringbuffer.RingBuffer
+	txBuffer  ringbuffer.RingBuffer
+	rxMutex   sync.Mutex
+	txMutex   sync.Mutex
 	txBusy    atomic.Bool
 	txStalled atomic.Bool
 	txPacket  [hsBulkMaxPkt]byte

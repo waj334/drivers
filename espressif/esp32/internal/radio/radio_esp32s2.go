@@ -14,10 +14,10 @@ const (
 	// SYSCON.WIFI_CLK_EN bitmasks for the ESP32-S2 (ESP-IDF syscon_reg.h /
 	// esp-radio): 0x0038_07CF enables the shared modem + Wi-Fi clocks while
 	// clearing unused BT/SDIO/EMAC bits.
-	dportWifiClkWifiInit       uint32 = 0x0038_07CF
-	dportWifiClkWifiEnM        uint32 = 0x0000_07CF
-	dportWifiClkWifiBtCommonM  uint32 = 0x0000_03C9
-	dportWifiClkClearUnusedM   uint32 = (1 << 4) | (1 << 5) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14) | (3 << 16)
+	dportWifiClkWifiInit      uint32 = 0x0038_07CF
+	dportWifiClkWifiEnM       uint32 = 0x0000_07CF
+	dportWifiClkWifiBtCommonM uint32 = 0x0000_03C9
+	dportWifiClkClearUnusedM  uint32 = (1 << 4) | (1 << 5) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14) | (3 << 16)
 
 	// SYSCON.WIFI_RST_EN bitmasks.
 	wifiBBRst  uint32 = 1 << 0
