@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	corehal "pkg.si-go.dev/chip/core/hal"
@@ -82,6 +83,12 @@ type PortConfig struct {
 	// first. Zero TouchBaud means 1200.
 	TouchBaud uint32
 	OnTouch   func()
+
+	// WriteTimeout bounds how long Write and Flush wait for the host to drain
+	// a full TX buffer before marking the port stalled and dropping output
+	// (until the host collects an IN packet). Zero waits indefinitely while
+	// Connected.
+	WriteTimeout time.Duration
 }
 
 // Ports is a USB 2.0 device with one to MaxPorts CDC ACM virtual serial
@@ -125,8 +132,9 @@ type Port[ControllerT usb.DeviceController] struct {
 	txBuffer ringbuffer.RingBuffer
 	rxMutex  sync.Mutex
 	txMutex  sync.Mutex
-	txBusy   atomic.Bool
-	txPacket [hsBulkMaxPkt]byte
+	txBusy    atomic.Bool
+	txStalled atomic.Bool
+	txPacket  [hsBulkMaxPkt]byte
 
 	lineState  atomic.Uint32
 	lineCoding [7]byte
@@ -174,6 +182,7 @@ func (d *Ports[ControllerT]) Init(ctrl ControllerT, cfg DeviceConfig, ports []Po
 		p.cfg = pc
 		p.lineState.Store(0)
 		p.txBusy.Store(false)
+		p.txStalled.Store(false)
 		p.lineCoding = [7]byte{0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08} // 115200 8N1
 		p.rxBuffer = ringbuffer.FromBytes(pc.RXBuffer)
 		p.txBuffer = ringbuffer.FromBytes(pc.TXBuffer)
@@ -246,6 +255,7 @@ func (d *Ports[ControllerT]) onBusReset() {
 	d.expectLineCoding = -1
 	for i := range d.ports {
 		d.ports[i].txBusy.Store(false)
+		d.ports[i].txStalled.Store(false)
 	}
 	d.ctrl.ConfigureEndpoint(epControl, usb.EndpointControl, true, true, 64)
 }
@@ -556,6 +566,7 @@ func (d *Ports[ControllerT]) onClassSetup(port int, setup usb.SetupPacket) {
 	case reqSetControlLineState:
 		state := uint8(setup.Value & 0xFF)
 		p.lineState.Store(uint32(state))
+		p.txStalled.Store(false)
 		dtr := (state & 0x01) != 0
 		rts := (state & 0x02) != 0
 		if p.cfg.OnLineState != nil {
@@ -621,6 +632,8 @@ func (p *Port[ControllerT]) onDataComplete(dirIn bool, data []byte) {
 		p.dev.ctrl.ArmOut(ep)
 		return
 	}
+	// Host collected an IN packet: clear any prior write-timeout stall.
+	p.txStalled.Store(false)
 	if p.txBuffer.Cap() > 0 {
 		n := p.txBuffer.Read(p.txPacket[:p.dev.bulkMaxPacket()])
 		if n > 0 {
@@ -672,7 +685,35 @@ func (p *Port[ControllerT]) Buffered() int {
 // Flush waits until every queued byte has been handed to the host. It
 // returns immediately when no host terminal is connected, matching Write.
 func (p *Port[ControllerT]) Flush() error {
+	var (
+		hasDeadline bool
+		deadline    time.Time
+		lastNow     time.Time
+		frozenSpins int
+	)
 	for p.Connected() && (p.txBuffer.Len() > 0 || p.txBusy.Load()) {
+		if p.cfg.WriteTimeout > 0 {
+			if p.txStalled.Load() {
+				return nil
+			}
+			now := time.Now()
+			if !hasDeadline {
+				hasDeadline = true
+				deadline = now.Add(p.cfg.WriteTimeout)
+				lastNow = now
+			} else if !now.Before(deadline) {
+				p.txStalled.Store(true)
+				return nil
+			} else if now.Equal(lastNow) {
+				if frozenSpins++; frozenSpins >= 4096 {
+					p.txStalled.Store(true)
+					return nil
+				}
+			} else {
+				lastNow = now
+				frozenSpins = 0
+			}
+		}
 		runtime.Gosched()
 	}
 	return nil
@@ -686,22 +727,58 @@ func (p *Port[ControllerT]) SetBaudRate(hz uint32) error {
 
 // Write queues b for transmission to the host over the port's bulk IN
 // endpoint. If no host terminal is connected (unconfigured or DTR
-// deasserted), Write returns len(b) immediately so standalone or
-// battery-powered operation never blocks.
+// deasserted), or if WriteTimeout expires without the host collecting packets,
+// Write drops remaining bytes and returns len(b) so standalone operation and
+// unopened ports never block.
 func (p *Port[ControllerT]) Write(b []byte) (int, error) {
 	if len(b) == 0 || p.txBuffer.Cap() == 0 || !p.Connected() {
 		return len(b), nil
 	}
 	p.txMutex.Lock()
 	written := 0
+	var (
+		hasDeadline bool
+		deadline    time.Time
+		lastNow     time.Time
+		frozenSpins int
+	)
 	for written < len(b) {
 		if !p.Connected() {
 			written = len(b)
 			break
 		}
-		written += p.txBuffer.Write(b[written:])
+		n := p.txBuffer.Write(b[written:])
+		written += n
 		p.kickTx()
 		if written < len(b) {
+			if n > 0 {
+				hasDeadline = false
+				frozenSpins = 0
+			} else if p.cfg.WriteTimeout > 0 {
+				if p.txStalled.Load() {
+					written = len(b)
+					break
+				}
+				now := time.Now()
+				if !hasDeadline {
+					hasDeadline = true
+					deadline = now.Add(p.cfg.WriteTimeout)
+					lastNow = now
+				} else if !now.Before(deadline) {
+					p.txStalled.Store(true)
+					written = len(b)
+					break
+				} else if now.Equal(lastNow) {
+					if frozenSpins++; frozenSpins >= 4096 {
+						p.txStalled.Store(true)
+						written = len(b)
+						break
+					}
+				} else {
+					lastNow = now
+					frozenSpins = 0
+				}
+			}
 			runtime.Gosched()
 		}
 	}
@@ -717,14 +794,49 @@ func (p *Port[ControllerT]) WriteString(s string) (int, error) {
 	}
 	p.txMutex.Lock()
 	written := 0
+	var (
+		hasDeadline bool
+		deadline    time.Time
+		lastNow     time.Time
+		frozenSpins int
+	)
 	for written < len(s) {
 		if !p.Connected() {
 			written = len(s)
 			break
 		}
-		written += p.txBuffer.WriteString(s[written:])
+		n := p.txBuffer.WriteString(s[written:])
+		written += n
 		p.kickTx()
 		if written < len(s) {
+			if n > 0 {
+				hasDeadline = false
+				frozenSpins = 0
+			} else if p.cfg.WriteTimeout > 0 {
+				if p.txStalled.Load() {
+					written = len(s)
+					break
+				}
+				now := time.Now()
+				if !hasDeadline {
+					hasDeadline = true
+					deadline = now.Add(p.cfg.WriteTimeout)
+					lastNow = now
+				} else if !now.Before(deadline) {
+					p.txStalled.Store(true)
+					written = len(s)
+					break
+				} else if now.Equal(lastNow) {
+					if frozenSpins++; frozenSpins >= 4096 {
+						p.txStalled.Store(true)
+						written = len(s)
+						break
+					}
+				} else {
+					lastNow = now
+					frozenSpins = 0
+				}
+			}
 			runtime.Gosched()
 		}
 	}

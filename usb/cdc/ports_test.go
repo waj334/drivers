@@ -3,6 +3,7 @@ package cdc
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"pkg.si-go.dev/chip/core/hal/uart"
 	"pkg.si-go.dev/chip/core/hal/usb"
@@ -253,5 +254,47 @@ func TestPortsNoAllocations(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("expected 0 heap allocations, got %v", allocs)
+	}
+}
+
+func TestPortWriteTimeoutDropsWhenHostStalled(t *testing.T) {
+	var tx [16]byte
+	mock := &mockUSBController{speed: usb.HighSpeed}
+	_, ports := newTwoPorts(t, mock, [2]PortConfig{
+		{Name: "stdio"},
+		{Name: "debug", TXBuffer: tx[:], WriteTimeout: 5 * time.Millisecond},
+	})
+	configure(mock)
+	setLineState(mock, 2, 0x01) // DTR asserted, but host never completes EP4 IN
+
+	payload := bytes.Repeat([]byte("x"), 128)
+	start := time.Now()
+	n, err := ports[1].Write(payload)
+	elapsed := time.Since(start)
+	if err != nil || n != len(payload) {
+		t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(payload))
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("stalled Write blocked for %v", elapsed)
+	}
+
+	// While stalled, subsequent writes drop immediately without waiting again.
+	start = time.Now()
+	if _, err := ports[1].WriteString("fast drop while stalled"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 3*time.Millisecond {
+		t.Fatalf("subsequent stalled WriteString waited %v, want immediate drop", d)
+	}
+
+	// Once the host drains EP4 IN, the port unstalls and transmits again.
+	mock.cb.OnTransferComplete(mock.cb.Context, 4, true, nil)
+	mock.cb.OnTransferComplete(mock.cb.Context, 4, true, nil)
+	mock.sentLen = 0
+	if _, err := ports[1].WriteString("resumed"); err != nil {
+		t.Fatal(err)
+	}
+	if string(mock.sentBuf[:mock.sentLen]) != "resumed" {
+		t.Fatalf("after unstall sent %q, want \"resumed\"", mock.sentBuf[:mock.sentLen])
 	}
 }

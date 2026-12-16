@@ -6,6 +6,8 @@
 package cdc
 
 import (
+	"time"
+
 	"pkg.si-go.dev/chip/core/hal/usb"
 )
 
@@ -30,6 +32,10 @@ type Config struct {
 	OnLineCoding    func(baud uint32, stopBits, parity, dataBits uint8)
 	OnLineState     func(dtr, rts bool)
 	On1200BaudTouch func()
+
+	// WriteTimeout bounds how long Write and Flush wait for a stalled host
+	// before dropping output. Zero waits indefinitely while Connected.
+	WriteTimeout time.Duration
 }
 
 // Device implements a USB 2.0 CDC ACM virtual serial port parameterized
@@ -52,6 +58,7 @@ func (d *Device[ControllerT]) Init(ctrl ControllerT, cfg Config) {
 		OnLineState:  cfg.OnLineState,
 		TouchBaud:    1200,
 		OnTouch:      cfg.On1200BaudTouch,
+		WriteTimeout: cfg.WriteTimeout,
 	}
 	// One port is always within MaxPorts, so Init cannot fail here.
 	_ = d.ports.Init(ctrl, DeviceConfig{
