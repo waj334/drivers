@@ -1,8 +1,6 @@
 package composite
 
 import (
-	"errors"
-
 	corehal "pkg.si-go.dev/chip/core/hal"
 )
 
@@ -17,24 +15,30 @@ const (
 	defaultVendorCodeMSOS20  = 0x20
 )
 
-var (
+// Error is a static error constant stored in read-only flash without startup
+// heap allocations.
+type Error string
+
+func (e Error) Error() string { return string(e) }
+
+const (
 	// ErrTooManyFunctions is returned when more than MaxFunctions are registered.
-	ErrTooManyFunctions = errors.New("usb/composite: too many functions")
+	ErrTooManyFunctions Error = "usb/composite: too many functions"
 
 	// ErrTooManyInterfaces is returned when bInterfaceNumber capacity is exhausted.
-	ErrTooManyInterfaces = errors.New("usb/composite: too many interfaces")
+	ErrTooManyInterfaces Error = "usb/composite: too many interfaces"
 
 	// ErrOutOfEndpoints is returned when no hardware endpoint satisfies the requested direction(s).
-	ErrOutOfEndpoints = errors.New("usb/composite: out of endpoints")
+	ErrOutOfEndpoints Error = "usb/composite: out of endpoints"
 
 	// ErrTooManyStrings is returned when the device string table is full.
-	ErrTooManyStrings = errors.New("usb/composite: too many string descriptors")
+	ErrTooManyStrings Error = "usb/composite: too many string descriptors"
 
 	// ErrInvalidInterface is returned when SetWinUSB references an unallocated interface.
-	ErrInvalidInterface = errors.New("usb/composite: invalid interface number")
+	ErrInvalidInterface Error = "usb/composite: invalid interface number"
 
 	// ErrAlreadyStarted is returned when Register is called after Start.
-	ErrAlreadyStarted = errors.New("usb/composite: device already started")
+	ErrAlreadyStarted Error = "usb/composite: device already started"
 )
 
 type winUSBEntry struct {
