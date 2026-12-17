@@ -23,14 +23,12 @@ func bindDebugDevice[ControllerT usb.DeviceController](d *Device[ControllerT]) {
 	if !autoGDBFunction.bound {
 		return
 	}
-	maxPkt := uint16(64)
-	if d.ctrl.Speed() == usb.HighSpeed {
-		maxPkt = 512
-	}
+	// Default to 64 bytes prior to bus reset; OnConfigured updates the live
+	// negotiated Full-Speed (64) or High-Speed (512) packet size.
 	gdbstub.BindCompositeTransport(
 		unsafe.Pointer(d),
 		autoGDBFunction.dataEP,
-		maxPkt,
+		64,
 		debugDeviceSendThunk[ControllerT],
 		debugDeviceFreezeThunk[ControllerT],
 	)
