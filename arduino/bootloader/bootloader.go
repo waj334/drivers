@@ -24,7 +24,8 @@ type Config struct {
 	Serial       string
 
 	// Magic selects the bootloader magic word written before system reset.
-	// Defaults to SAMBAMagic (0x07738135) when zero.
+	// When zero, defaults to UF2Magic (0xF01669EF) for Adafruit (0x239A) and
+	// Seeed Studio (0x2886) bootloaders, and SAMBAMagic (0x07738135) otherwise.
 	Magic uint32
 
 	// Optional caller-supplied backing buffers (e.g. slices of global fixed-size
@@ -59,7 +60,11 @@ func customTouchHandler(resetFn func(uint32), magic uint32) func() {
 func InitAutoReset[ControllerT usb.DeviceController](dev *cdc.Device[ControllerT], ctrl ControllerT, cfg Config) error {
 	magic := cfg.Magic
 	if magic == 0 {
-		magic = SAMBAMagic
+		if cfg.VendorID == 0x239A || cfg.VendorID == 0x2886 {
+			magic = UF2Magic
+		} else {
+			magic = SAMBAMagic
+		}
 	}
 	clearBootloaderMagic(magic)
 
