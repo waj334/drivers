@@ -5,11 +5,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	corehal "pkg.si-go.dev/chip/core/hal"
 	"pkg.si-go.dev/chip/core/hal/usb"
 	"pkg.si-go.dev/chip/core/ringbuffer"
+	"pkg.si-go.dev/drivers/usb/composite"
 )
 
 // MaxPorts is the most CDC ACM ports one Ports device carries. Each port
@@ -31,23 +31,10 @@ const (
 	descDeviceQualifier uint8 = 0x06
 	descOtherSpeed      uint8 = 0x07
 
-	// Bytes of configuration descriptor per port: IAD (8), control
-	// interface (9), header, call management, ACM and union functional
-	// descriptors (5+5+4+5), notification endpoint (7), data interface (9)
-	// and two bulk endpoints (14).
-	portDescLen   = 66
-	configHdrLen  = 9
-	maxConfigLen  = configHdrLen + MaxPorts*portDescLen
-	notifyMaxPkt  = 16
-	fsBulkMaxPkt  = 64
-	hsBulkMaxPkt  = 512
-	firstNameDesc = 4 // string index of the first port name
+	notifyMaxPkt = 16
+	fsBulkMaxPkt = 64
+	hsBulkMaxPkt = 512
 )
-
-// notifyEP and dataEP return the endpoint numbers of port i: the
-// notification endpoint is 1+2i and the bulk pair 2+2i.
-func notifyEP(i int) uint8 { return uint8(1 + 2*i) }
-func dataEP(i int) uint8   { return uint8(2 + 2*i) }
 
 // DeviceConfig names the USB device that carries one or more CDC ACM ports.
 type DeviceConfig struct {
@@ -61,7 +48,7 @@ type DeviceConfig struct {
 	Serial string
 }
 
-// PortConfig configures one CDC ACM port.
+// PortConfig configures one CDC ACM port (or standalone composite CDC Function).
 type PortConfig struct {
 	// Name is the port's interface string, which hosts show next to the
 	// port (for example "stdio" or "debug"). Empty sends none.
@@ -89,10 +76,20 @@ type PortConfig struct {
 	// (until the host collects an IN packet). Zero waits indefinitely while
 	// Connected.
 	WriteTimeout time.Duration
+
+	// Debug marks this CDC function as a debug transport so its endpoints stay
+	// active when composite.Device.SetDebugFrozen(true) is engaged.
+	Debug bool
 }
 
+// Function is a single USB CDC-ACM function implementing composite.Function,
+// core/hal/uart.UART, io.Reader, io.Writer, and io.StringWriter. It can be
+// registered directly onto any composite.Device alongside HID, MIDI, or Vendor
+// Bulk functions, or grouped via Ports / Device.
+type Function[ControllerT usb.DeviceController] = Port[ControllerT]
+
 // Ports is a USB 2.0 device with one to MaxPorts CDC ACM virtual serial
-// ports, each its own function behind an Interface Association
+// ports, each its own composite.Function behind an Interface Association
 // Descriptor. It is parameterized over a concrete usb.DeviceController so
 // controller calls compile directly without interface dispatch.
 //
@@ -100,33 +97,27 @@ type PortConfig struct {
 // bulk endpoints use 64-byte packets at full speed and 512-byte packets at
 // high speed.
 type Ports[ControllerT usb.DeviceController] struct {
-	ctrl  ControllerT
-	cfg   DeviceConfig
+	comp  composite.Device[ControllerT]
 	ports []Port[ControllerT]
-
-	configured atomic.Uint32
-
-	// expectLineCoding is the port whose SET_LINE_CODING data stage is
-	// pending on EP0 OUT, or -1.
-	expectLineCoding int8
-	// touchPort is the port whose bootloader touch is pending, or -1.
-	touchPort         int8
-	touchDispatched   bool
-	touchSofRemaining uint8
-
-	// Scratch buffers stored in Ports so control endpoint responses in ISR
-	// context never escape to the heap.
-	ep0Scratch    [68]byte
-	serialScratch [32]byte
-	configDesc    [maxConfigLen]byte
 }
 
-// Port is one CDC ACM port of a Ports device. It implements
-// core/hal/uart.UART, io.Reader, io.Writer and io.StringWriter.
+// Port is one CDC ACM port (and composite.Function) of a USB device. It
+// implements composite.Function, core/hal/uart.UART, io.Reader, io.Writer, and
+// io.StringWriter.
 type Port[ControllerT usb.DeviceController] struct {
-	dev   *Ports[ControllerT]
-	index uint8
-	cfg   PortConfig
+	comp *composite.Device[ControllerT]
+	cfg  PortConfig
+
+	ctrlIface uint8
+	dataIface uint8
+	notifyEP  uint8
+	dataEP    uint8
+	nameIdx   uint8
+
+	expectLineCoding  bool
+	touchPending      bool
+	touchDispatched   bool
+	touchSofRemaining uint8
 
 	rxBuffer  ringbuffer.RingBuffer
 	txBuffer  ringbuffer.RingBuffer
@@ -140,7 +131,7 @@ type Port[ControllerT usb.DeviceController] struct {
 	lineCoding [7]byte
 }
 
-var langIDDescriptor = [4]byte{4, 0x03, 0x09, 0x04}
+var _ composite.Function = (*Port[usb.DeviceController])(nil)
 
 // Init initializes d in-place (such as a package-level global) bound to
 // ctrl, with one port per entry of cfgs stored in ports, without starting
@@ -162,72 +153,44 @@ func (d *Ports[ControllerT]) Init(ctrl ControllerT, cfg DeviceConfig, ports []Po
 	if cfg.Product == "" {
 		cfg.Product = "SiGo USB CDC"
 	}
-	d.ctrl = ctrl
-	d.cfg = cfg
+
+	d.comp.Init(ctrl, composite.DeviceConfig{
+		VendorID:     cfg.VendorID,
+		ProductID:    cfg.ProductID,
+		Manufacturer: cfg.Manufacturer,
+		Product:      cfg.Product,
+		Serial:       cfg.Serial,
+	})
 	d.ports = ports[:len(cfgs)]
-	d.configured.Store(0)
-	d.expectLineCoding = -1
-	d.touchPort = -1
-	d.touchDispatched = false
-	d.touchSofRemaining = 0
 
 	for i := range d.ports {
-		p := &d.ports[i]
-		pc := cfgs[i]
-		if pc.TouchBaud == 0 {
-			pc.TouchBaud = 1200
+		d.ports[i].Init(&d.comp, cfgs[i])
+		if err := d.comp.Register(&d.ports[i]); err != nil {
+			return err
 		}
-		p.dev = d
-		p.index = uint8(i)
-		p.cfg = pc
-		p.lineState.Store(0)
-		p.txBusy.Store(false)
-		p.txStalled.Store(false)
-		p.lineCoding = [7]byte{0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08} // 115200 8N1
-		p.rxBuffer = ringbuffer.FromBytes(pc.RXBuffer)
-		p.txBuffer = ringbuffer.FromBytes(pc.TXBuffer)
 	}
-
-	ctrl.SetCallbacks(usb.DeviceCallbacks{
-		Context:            unsafe.Pointer(d),
-		OnBusReset:         portsBusResetThunk[ControllerT],
-		OnSOF:              portsSOFThunk[ControllerT],
-		OnSetup:            portsSetupThunk[ControllerT],
-		OnTransferComplete: portsTransferCompleteThunk[ControllerT],
-	})
 	return nil
 }
 
-func portsBusResetThunk[ControllerT usb.DeviceController](ctx unsafe.Pointer) {
-	(*Ports[ControllerT])(ctx).onBusReset()
-}
-
-func portsSOFThunk[ControllerT usb.DeviceController](ctx unsafe.Pointer) {
-	(*Ports[ControllerT])(ctx).onSOF()
-}
-
-func portsSetupThunk[ControllerT usb.DeviceController](ctx unsafe.Pointer, setup usb.SetupPacket) {
-	(*Ports[ControllerT])(ctx).onSetup(setup)
-}
-
-func portsTransferCompleteThunk[ControllerT usb.DeviceController](ctx unsafe.Pointer, ep uint8, dirIn bool, data []byte) {
-	(*Ports[ControllerT])(ctx).onTransferComplete(ep, dirIn, data)
+// Composite returns the underlying composite.Device hosting these CDC ports,
+// allowing callers to register additional USB functions before Start().
+func (d *Ports[ControllerT]) Composite() *composite.Device[ControllerT] {
+	return &d.comp
 }
 
 // Start initializes the underlying USB device controller and attaches to the bus.
 func (d *Ports[ControllerT]) Start() error {
-	return d.ctrl.Start()
+	return d.comp.Start()
 }
 
 // Stop detaches from the USB bus and disables the underlying controller.
 func (d *Ports[ControllerT]) Stop() {
-	d.configured.Store(0)
-	d.ctrl.Stop()
+	d.comp.Stop()
 }
 
 // Configured reports whether the host has configured the device.
 func (d *Ports[ControllerT]) Configured() bool {
-	return d.configured.Load() != 0
+	return d.comp.Configured()
 }
 
 // Port returns port i, or nil when there is no such port.
@@ -243,326 +206,132 @@ func (d *Ports[ControllerT]) Len() int {
 	return len(d.ports)
 }
 
-func (d *Ports[ControllerT]) bulkMaxPacket() uint16 {
-	if d.ctrl.Speed() == usb.HighSpeed {
-		return hsBulkMaxPkt
+// Init prepares p in-place for registration on dev via dev.Register(p).
+func (p *Port[ControllerT]) Init(dev *composite.Device[ControllerT], cfg PortConfig) {
+	if cfg.TouchBaud == 0 {
+		cfg.TouchBaud = 1200
 	}
-	return fsBulkMaxPkt
+	p.comp = dev
+	p.cfg = cfg
+	p.ctrlIface = 0
+	p.dataIface = 0
+	p.notifyEP = 0
+	p.dataEP = 0
+	p.nameIdx = 0
+	p.expectLineCoding = false
+	p.touchPending = false
+	p.touchDispatched = false
+	p.touchSofRemaining = 0
+	p.lineState.Store(0)
+	p.txBusy.Store(false)
+	p.txStalled.Store(false)
+	p.lineCoding = [7]byte{0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08} // 115200 8N1
+	p.rxBuffer = ringbuffer.FromBytes(cfg.RXBuffer)
+	p.txBuffer = ringbuffer.FromBytes(cfg.TXBuffer)
 }
 
-func (d *Ports[ControllerT]) onBusReset() {
-	d.configured.Store(0)
-	d.expectLineCoding = -1
-	for i := range d.ports {
-		d.ports[i].txBusy.Store(false)
-		d.ports[i].txStalled.Store(false)
+// Bind allocates 2 contiguous interfaces (Control + Data), 1 Interrupt IN
+// notification endpoint, 1 Bulk IN/OUT data endpoint pair, and an optional
+// interface name string from a.
+func (p *Port[ControllerT]) Bind(a *composite.Allocator) error {
+	firstIface, err := a.AllocInterfaces(2)
+	if err != nil {
+		return err
 	}
-	d.ctrl.ConfigureEndpoint(epControl, usb.EndpointControl, true, true, 64)
+	notifyEP, err := a.AllocEndpoint(true, false)
+	if err != nil {
+		return err
+	}
+	dataEP, err := a.AllocEndpoint(true, true)
+	if err != nil {
+		return err
+	}
+	strIdx, err := a.AllocString(p.cfg.Name)
+	if err != nil {
+		return err
+	}
+	if p.cfg.Debug {
+		a.MarkDebug()
+	}
+
+	p.ctrlIface = firstIface
+	p.dataIface = firstIface + 1
+	p.notifyEP = notifyEP
+	p.dataEP = dataEP
+	p.nameIdx = strIdx
+	return nil
 }
 
-func (d *Ports[ControllerT]) onSOF() {
-	if d.touchPort >= 0 && !d.touchDispatched {
-		if d.touchSofRemaining > 0 {
-			d.touchSofRemaining--
-		} else {
-			d.dispatchTouch()
-		}
-	}
-}
-
-func (d *Ports[ControllerT]) scheduleTouch(port int) {
-	if d.ports[port].cfg.OnTouch == nil || d.touchPort >= 0 {
-		return
-	}
-	d.touchPort = int8(port)
-	d.touchSofRemaining = 25
-	d.ctrl.EnableSOF(true)
-}
-
-func (d *Ports[ControllerT]) dispatchTouch() {
-	if d.touchDispatched || d.touchPort < 0 {
-		return
-	}
-	fn := d.ports[d.touchPort].cfg.OnTouch
-	if fn == nil {
-		return
-	}
-	d.touchDispatched = true
-	d.ctrl.Stop()
-	fn()
-}
-
-func (d *Ports[ControllerT]) ep0Send(data []byte, wLength uint16) {
-	n := len(data)
-	zlp := false
-	if int(wLength) < n {
-		n = int(wLength)
-	} else if int(wLength) > n {
-		zlp = true
-	}
-	d.ctrl.ArmOut(epControl)
-	d.ctrl.Send(epControl, data[:n], zlp)
-}
-
-// deviceDescriptor writes the device descriptor (descType descDevice) or
-// the device qualifier (descDeviceQualifier) into ep0Scratch.
-func (d *Ports[ControllerT]) deviceDescriptor(descType uint8) []byte {
-	b := d.ep0Scratch[:18]
-	b[1] = descType
-	b[2] = 0x00
-	b[3] = 0x02 // USB 2.00
-	b[4] = 0xEF // Miscellaneous
-	b[5] = 0x02 // Common class
-	b[6] = 0x01 // Interface Association Descriptor
-	b[7] = 64   // bMaxPacketSize0
-	if descType == descDeviceQualifier {
-		b[0] = 10
-		b[8] = 1 // bNumConfigurations at the other speed
-		b[9] = 0
-		return b[:10]
-	}
-	b[0] = 18
-	b[8] = byte(d.cfg.VendorID)
-	b[9] = byte(d.cfg.VendorID >> 8)
-	b[10] = byte(d.cfg.ProductID)
-	b[11] = byte(d.cfg.ProductID >> 8)
-	b[12] = 0x00
-	b[13] = 0x01 // bcdDevice 1.00
-	b[14] = 1    // Manufacturer string index
-	b[15] = 2    // Product string index
-	b[16] = 3    // SerialNumber string index
-	b[17] = 1    // bNumConfigurations
-	return b
-}
-
-// configDescriptor writes the configuration descriptor for highSpeed into
-// configDesc with bDescriptorType descType (descConfiguration, or
-// descOtherSpeed for the other-speed configuration).
-func (d *Ports[ControllerT]) configDescriptor(descType uint8, highSpeed bool) []byte {
-	n := len(d.ports)
-	total := configHdrLen + n*portDescLen
-	b := d.configDesc[:total]
+// AppendDescriptors writes the 66-byte IAD + CDC Control + Functional + Data
+// interface descriptors for this port into w.
+func (p *Port[ControllerT]) AppendDescriptors(w *composite.DescWriter, highSpeed bool) {
 	bulk := uint16(fsBulkMaxPkt)
 	interval := byte(16) // ms at full speed
 	if highSpeed {
 		bulk = hsBulkMaxPkt
 		interval = 8 // 2^(8-1) microframes = 16 ms at high speed
 	}
+	ctl := p.ctrlIface
+	data := p.dataIface
+	name := p.nameIdx
+	ne := p.notifyEP
+	de := p.dataEP
 
-	w := descWriter{b: b}
-	w.put9(9, descType, byte(total), byte(total>>8), byte(2*n), 1, 0, 0x80, 250)
-	for i := 0; i < n; i++ {
-		ctl := byte(2 * i)
-		data := ctl + 1
-		name := byte(0)
-		if d.ports[i].cfg.Name != "" {
-			name = byte(firstNameDesc + i)
-		}
-		ne := notifyEP(i)
-		de := dataEP(i)
-		// Interface Association Descriptor
-		w.put8(8, 0x0B, ctl, 2, 0x02, 0x02, 0x01, name)
-		// CDC Control Interface
-		w.put9(9, 0x04, ctl, 0, 1, 0x02, 0x02, 0x01, name)
-		// CDC Header, Call Management, ACM (line coding and line state)
-		// and Union functional descriptors
-		w.put5(5, 0x24, 0x00, 0x10, 0x01)
-		w.put5(5, 0x24, 0x01, 0x00, data)
-		w.put4(4, 0x24, 0x02, 0x06)
-		w.put5(5, 0x24, 0x06, ctl, data)
-		// Notification Interrupt IN endpoint
-		w.put7(7, 0x05, 0x80|ne, 0x03, notifyMaxPkt, 0x00, interval)
-		// CDC Data Interface
-		w.put9(9, 0x04, data, 0, 2, 0x0A, 0x00, 0x00, 0)
-		// Bulk OUT and IN endpoints
-		w.put7(7, 0x05, de, 0x02, byte(bulk), byte(bulk>>8), 0)
-		w.put7(7, 0x05, 0x80|de, 0x02, byte(bulk), byte(bulk>>8), 0)
+	// Interface Association Descriptor (8 bytes)
+	w.Put8(8, 0x0B, ctl, 2, 0x02, 0x02, 0x01, name)
+	// CDC Control Interface (9 bytes)
+	w.Put9(9, 0x04, ctl, 0, 1, 0x02, 0x02, 0x01, name)
+	// CDC Header, Call Management, ACM and Union functional descriptors (5+5+4+5 bytes)
+	w.Put5(5, 0x24, 0x00, 0x10, 0x01)
+	w.Put5(5, 0x24, 0x01, 0x00, data)
+	w.Put4(4, 0x24, 0x02, 0x06)
+	w.Put5(5, 0x24, 0x06, ctl, data)
+	// Notification Interrupt IN endpoint (7 bytes)
+	w.Put7(7, 0x05, 0x80|ne, 0x03, notifyMaxPkt, 0x00, interval)
+	// CDC Data Interface (9 bytes)
+	w.Put9(9, 0x04, data, 0, 2, 0x0A, 0x00, 0x00, 0)
+	// Bulk OUT and IN endpoints (7+7 bytes)
+	w.Put7(7, 0x05, de, 0x02, byte(bulk), byte(bulk>>8), 0)
+	w.Put7(7, 0x05, 0x80|de, 0x02, byte(bulk), byte(bulk>>8), 0)
+}
+
+// OnReset resets endpoint transfer state upon USB bus reset.
+func (p *Port[ControllerT]) OnReset() {
+	p.expectLineCoding = false
+	p.txBusy.Store(false)
+	p.txStalled.Store(false)
+}
+
+// OnConfigured configures and arms the notification and bulk endpoints.
+func (p *Port[ControllerT]) OnConfigured(bus composite.Bus, highSpeed bool) {
+	bulk := uint16(fsBulkMaxPkt)
+	if highSpeed {
+		bulk = hsBulkMaxPkt
 	}
-	return b
+	bus.ConfigureEndpoint(p.notifyEP, usb.EndpointInterrupt, true, false, notifyMaxPkt)
+	bus.ConfigureEndpoint(p.dataEP, usb.EndpointBulk, true, true, bulk)
+	bus.ArmOut(p.dataEP)
 }
 
-// descWriter appends descriptor bytes to b. Building descriptors byte by
-// byte, with no slice literals or variadic calls, keeps it free of heap
-// allocations in interrupt context.
-type descWriter struct {
-	b []byte
-	n int
-}
-
-func (w *descWriter) byte(v byte) {
-	w.b[w.n] = v
-	w.n++
-}
-
-func (w *descWriter) put4(a, b, c, d byte) {
-	w.byte(a)
-	w.byte(b)
-	w.byte(c)
-	w.byte(d)
-}
-
-func (w *descWriter) put5(a, b, c, d, e byte) {
-	w.put4(a, b, c, d)
-	w.byte(e)
-}
-
-func (w *descWriter) put7(a, b, c, d, e, f, g byte) {
-	w.put5(a, b, c, d, e)
-	w.byte(f)
-	w.byte(g)
-}
-
-func (w *descWriter) put8(a, b, c, d, e, f, g, h byte) {
-	w.put7(a, b, c, d, e, f, g)
-	w.byte(h)
-}
-
-func (w *descWriter) put9(a, b, c, d, e, f, g, h, i byte) {
-	w.put8(a, b, c, d, e, f, g, h)
-	w.byte(i)
-}
-
-func utf16StringDesc(s string, dst *[68]byte) []byte {
-	n := len(s)
-	if n > 32 {
-		n = 32
+// OnSetup handles CDC ACM class requests addressed to this port's interfaces.
+func (p *Port[ControllerT]) OnSetup(bus composite.Bus, setup usb.SetupPacket) bool {
+	if (setup.RequestType & 0x60) != 0x20 {
+		return false
 	}
-	total := 2 + n*2
-	dst[0] = byte(total)
-	dst[1] = descString
-	for i := 0; i < n; i++ {
-		dst[2+i*2] = s[i]
-		dst[2+i*2+1] = 0
-	}
-	return dst[:total]
-}
-
-func utf16StringDescBytes(ascii []byte, dst *[68]byte) []byte {
-	return utf16StringDesc(unsafe.String(unsafe.SliceData(ascii), len(ascii)), dst)
-}
-
-// portForInterface returns the port that owns interface iface, or -1.
-func (d *Ports[ControllerT]) portForInterface(iface uint16) int {
-	p := int(iface / 2)
-	if p >= len(d.ports) {
-		return -1
-	}
-	return p
-}
-
-func (d *Ports[ControllerT]) onSetup(setup usb.SetupPacket) {
-	switch setup.RequestType & 0x60 {
-	case 0x00: // Standard USB request
-		d.onStandardSetup(setup)
-	case 0x20: // CDC class request, addressed to an interface
-		p := d.portForInterface(setup.Index)
-		if p < 0 {
-			d.ctrl.Stall(epControl)
-			return
-		}
-		d.onClassSetup(p, setup)
-	default:
-		d.ctrl.Stall(epControl)
-	}
-}
-
-func (d *Ports[ControllerT]) onStandardSetup(setup usb.SetupPacket) {
-	switch setup.Request {
-	case 0x00: // GET_STATUS
-		d.ep0Scratch[0] = 0
-		d.ep0Scratch[1] = 0
-		d.ep0Send(d.ep0Scratch[:2], setup.Length)
-	case 0x01, 0x03: // CLEAR_FEATURE / SET_FEATURE
-		d.ctrl.SendZLP(epControl)
-	case 0x05: // SET_ADDRESS
-		d.ctrl.SetAddress(uint8(setup.Value & 0x7F))
-		d.ctrl.SendZLP(epControl)
-	case 0x06: // GET_DESCRIPTOR
-		d.onGetDescriptor(setup)
-	case 0x08: // GET_CONFIGURATION
-		d.ep0Scratch[0] = byte(d.configured.Load())
-		d.ep0Send(d.ep0Scratch[:1], setup.Length)
-	case 0x09: // SET_CONFIGURATION
-		cfgVal := uint8(setup.Value & 0xFF)
-		d.configured.Store(uint32(cfgVal))
-		if cfgVal != 0 {
-			bulk := d.bulkMaxPacket()
-			for i := range d.ports {
-				d.ctrl.ConfigureEndpoint(notifyEP(i), usb.EndpointInterrupt, true, false, notifyMaxPkt)
-				d.ctrl.ConfigureEndpoint(dataEP(i), usb.EndpointBulk, true, true, bulk)
-				d.ctrl.ArmOut(dataEP(i))
-			}
-		}
-		d.ctrl.SendZLP(epControl)
-	case 0x0A: // GET_INTERFACE
-		d.ep0Scratch[0] = 0
-		d.ep0Send(d.ep0Scratch[:1], setup.Length)
-	case 0x0B: // SET_INTERFACE
-		d.ctrl.SendZLP(epControl)
-	default:
-		d.ctrl.Stall(epControl)
-	}
-}
-
-func (d *Ports[ControllerT]) onGetDescriptor(setup usb.SetupPacket) {
-	descType := uint8(setup.Value >> 8)
-	descIdx := uint8(setup.Value & 0xFF)
-	highSpeed := d.ctrl.Speed() == usb.HighSpeed
-	switch descType {
-	case descDevice:
-		d.ep0Send(d.deviceDescriptor(descDevice), setup.Length)
-	case descConfiguration:
-		d.ep0Send(d.configDescriptor(descConfiguration, highSpeed), setup.Length)
-	case descDeviceQualifier, descOtherSpeed:
-		// Only a device running at high speed describes its other speed;
-		// a full-speed-only device stalls, as USB 2.0 9.6.2 requires.
-		if !highSpeed {
-			d.ctrl.Stall(epControl)
-			return
-		}
-		if descType == descDeviceQualifier {
-			d.ep0Send(d.deviceDescriptor(descDeviceQualifier), setup.Length)
-		} else {
-			d.ep0Send(d.configDescriptor(descOtherSpeed, false), setup.Length)
-		}
-	case descString:
-		switch {
-		case descIdx == 0:
-			d.ep0Send(langIDDescriptor[:], setup.Length)
-		case descIdx == 1:
-			d.ep0Send(utf16StringDesc(d.cfg.Manufacturer, &d.ep0Scratch), setup.Length)
-		case descIdx == 2:
-			d.ep0Send(utf16StringDesc(d.cfg.Product, &d.ep0Scratch), setup.Length)
-		case descIdx == 3:
-			if d.cfg.Serial != "" {
-				d.ep0Send(utf16StringDesc(d.cfg.Serial, &d.ep0Scratch), setup.Length)
-			} else {
-				n := d.ctrl.SerialNumber(d.serialScratch[:])
-				d.ep0Send(utf16StringDescBytes(d.serialScratch[:n], &d.ep0Scratch), setup.Length)
-			}
-		case int(descIdx) >= firstNameDesc && int(descIdx) < firstNameDesc+len(d.ports) &&
-			d.ports[descIdx-firstNameDesc].cfg.Name != "":
-			d.ep0Send(utf16StringDesc(d.ports[descIdx-firstNameDesc].cfg.Name, &d.ep0Scratch), setup.Length)
-		default:
-			d.ctrl.Stall(epControl)
-		}
-	default:
-		d.ctrl.Stall(epControl)
-	}
-}
-
-func (d *Ports[ControllerT]) onClassSetup(port int, setup usb.SetupPacket) {
-	p := &d.ports[port]
 	switch setup.Request {
 	case reqSetLineCoding:
 		if setup.Length > 0 {
-			d.expectLineCoding = int8(port)
-			d.ctrl.ArmOut(epControl)
+			p.expectLineCoding = true
+			bus.EP0AcceptOut(p)
 		} else {
-			d.ctrl.SendZLP(epControl)
+			bus.EP0Ack()
 		}
+		return true
+
 	case reqGetLineCoding:
-		d.ep0Send(p.lineCoding[:], setup.Length)
+		bus.EP0Send(p.lineCoding[:], setup.Length)
+		return true
+
 	case reqSetControlLineState:
 		state := uint8(setup.Value & 0xFF)
 		p.lineState.Store(uint32(state))
@@ -573,81 +342,116 @@ func (d *Ports[ControllerT]) onClassSetup(port int, setup usb.SetupPacket) {
 			p.cfg.OnLineState(dtr, rts)
 		}
 		if p.BaudRate() == p.cfg.TouchBaud && !dtr {
-			d.scheduleTouch(port)
+			p.scheduleTouch(bus)
 		}
-		d.ctrl.SendZLP(epControl)
+		bus.EP0Ack()
+		return true
+
 	case reqSendBreak:
-		d.ctrl.SendZLP(epControl)
+		bus.EP0Ack()
+		return true
+
 	default:
-		d.ctrl.Stall(epControl)
+		return false
 	}
 }
 
-func (d *Ports[ControllerT]) onTransferComplete(ep uint8, dirIn bool, data []byte) {
-	if ep == epControl {
-		d.onControlComplete(dirIn, data)
+// OnEP0Data processes the 7-byte SET_LINE_CODING data stage payload.
+func (p *Port[ControllerT]) OnEP0Data(bus composite.Bus, data []byte) {
+	if !p.expectLineCoding {
+		bus.EP0Ack()
 		return
 	}
-	i := int(ep-1) / 2
-	if i >= len(d.ports) || ep != dataEP(i) {
-		return // notification endpoint: nothing to do
-	}
-	d.ports[i].onDataComplete(dirIn, data)
-}
-
-func (d *Ports[ControllerT]) onControlComplete(dirIn bool, data []byte) {
-	if dirIn {
-		// Control IN transfer (or Status IN ZLP) completed.
-		if d.touchPort >= 0 {
-			d.dispatchTouch()
-		}
-		return
-	}
-	if d.expectLineCoding < 0 {
-		d.ctrl.ArmOut(epControl)
-		return
-	}
-	port := int(d.expectLineCoding)
-	d.expectLineCoding = -1
-	p := &d.ports[port]
+	p.expectLineCoding = false
 	if len(data) >= 7 {
 		copy(p.lineCoding[:], data[:7])
 		if p.cfg.OnLineCoding != nil {
 			p.cfg.OnLineCoding(p.BaudRate(), p.lineCoding[4], p.lineCoding[5], p.lineCoding[6])
 		}
 		if p.BaudRate() == p.cfg.TouchBaud && (p.lineState.Load()&0x01) == 0 {
-			d.scheduleTouch(port)
+			p.scheduleTouch(bus)
 		}
 	}
-	d.ctrl.ArmOut(epControl)
-	d.ctrl.SendZLP(epControl)
+	bus.EP0Ack()
 }
 
-func (p *Port[ControllerT]) onDataComplete(dirIn bool, data []byte) {
-	ep := dataEP(int(p.index))
+// OnTransfer handles Bulk IN/OUT data completions and EP0 status-stage IN
+// completion for deferred bootloader touch resets.
+func (p *Port[ControllerT]) OnTransfer(bus composite.Bus, ep uint8, dirIn bool, data []byte) {
+	if ep == epControl {
+		if dirIn && p.touchPending {
+			p.dispatchTouch(bus)
+		}
+		return
+	}
+	if ep != p.dataEP {
+		return
+	}
 	if !dirIn {
 		if p.rxBuffer.Cap() > 0 && len(data) > 0 {
 			p.rxBuffer.Write(data)
 		}
-		p.dev.ctrl.ArmOut(ep)
+		bus.ArmOut(ep)
 		return
 	}
 	// Host collected an IN packet: clear any prior write-timeout stall.
 	p.txStalled.Store(false)
 	if p.txBuffer.Cap() > 0 {
-		n := p.txBuffer.Read(p.txPacket[:p.dev.bulkMaxPacket()])
+		n := p.txBuffer.Read(p.txPacket[:p.bulkMaxPacket()])
 		if n > 0 {
-			p.dev.ctrl.Send(ep, p.txPacket[:n], true)
+			bus.Send(ep, p.txPacket[:n], true)
 			return
 		}
 	}
 	p.txBusy.Store(false)
 }
 
+// OnSOF counts down the fallback SOF timer for bootloader touch resets.
+func (p *Port[ControllerT]) OnSOF(bus composite.Bus) {
+	if p.touchPending && !p.touchDispatched {
+		if p.touchSofRemaining > 0 {
+			p.touchSofRemaining--
+		} else {
+			p.dispatchTouch(bus)
+		}
+	}
+}
+
+func (p *Port[ControllerT]) scheduleTouch(bus composite.Bus) {
+	if p.cfg.OnTouch == nil || p.touchPending || p.touchDispatched {
+		return
+	}
+	p.touchPending = true
+	p.touchSofRemaining = 25
+	bus.WantSOF(true)
+}
+
+func (p *Port[ControllerT]) dispatchTouch(bus composite.Bus) {
+	if p.touchDispatched || !p.touchPending {
+		return
+	}
+	fn := p.cfg.OnTouch
+	p.touchDispatched = true
+	p.touchPending = false
+	bus.WantSOF(false)
+	if fn == nil {
+		return
+	}
+	bus.Stop()
+	fn()
+}
+
+func (p *Port[ControllerT]) bulkMaxPacket() uint16 {
+	if p.comp != nil && p.comp.Speed() == usb.HighSpeed {
+		return hsBulkMaxPkt
+	}
+	return fsBulkMaxPkt
+}
+
 // Connected reports whether the USB host has configured the device and
 // asserted DTR on this port.
 func (p *Port[ControllerT]) Connected() bool {
-	return p.dev.configured.Load() != 0 && (p.lineState.Load()&0x01) != 0
+	return p.comp != nil && p.comp.Configured() && (p.lineState.Load()&0x01) != 0
 }
 
 // BaudRate returns the host-configured virtual baud rate.
@@ -845,13 +649,16 @@ func (p *Port[ControllerT]) WriteString(s string) (int, error) {
 }
 
 func (p *Port[ControllerT]) kickTx() {
+	if p.comp == nil || (p.comp.DebugFrozen() && !p.cfg.Debug) {
+		return
+	}
 	if !p.txBusy.CompareAndSwap(false, true) {
 		return
 	}
-	n := p.txBuffer.Read(p.txPacket[:p.dev.bulkMaxPacket()])
+	n := p.txBuffer.Read(p.txPacket[:p.bulkMaxPacket()])
 	if n == 0 {
 		p.txBusy.Store(false)
 		return
 	}
-	p.dev.ctrl.Send(dataEP(int(p.index)), p.txPacket[:n], true)
+	p.comp.Send(p.dataEP, p.txPacket[:n], true)
 }
