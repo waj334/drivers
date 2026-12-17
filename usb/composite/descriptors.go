@@ -6,8 +6,11 @@ const (
 	descDevice          uint8 = 0x01
 	descConfiguration   uint8 = 0x02
 	descString          uint8 = 0x03
+	descInterface       uint8 = 0x04
+	descEndpoint        uint8 = 0x05
 	descDeviceQualifier uint8 = 0x06
 	descOtherSpeed      uint8 = 0x07
+	descIAD             uint8 = 0x0B
 	descBOS             uint8 = 0x0F
 	descDeviceCap       uint8 = 0x10
 

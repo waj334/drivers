@@ -612,16 +612,21 @@ func TestSetDebugFrozenIsolationAndSeamlessResume(t *testing.T) {
 	// Host also collects the in-flight app IN packet on EP2 while frozen.
 	mock.cb.OnTransferComplete(mock.cb.Context, 2, true, nil)
 
-	// 3. Resume via SetDebugFrozen(false): EP2 OUT re-arms automatically and
-	//    deferred EP2 IN completion clears txBusy so app RX and TX resume seamlessly!
+	// 3. Resume via SetDebugFrozen(false): staged pre-armed OUT packet is delivered,
+	//    EP2 OUT re-arms automatically, and deferred EP2 IN completion clears txBusy!
 	dev.SetDebugFrozen(false)
 	if mock.armOutCount[2] != armAppBefore+1 {
 		t.Fatalf("app EP2 OUT was not re-armed on resume: got %d, want %d", mock.armOutCount[2], armAppBefore+1)
 	}
+	if appCDC.Buffered() != len("while-halted") {
+		t.Fatalf("staged pre-armed OUT packet not delivered on resume: buffered=%d, want %d", appCDC.Buffered(), len("while-halted"))
+	}
 
-	mock.cb.OnTransferComplete(mock.cb.Context, 2, false, []byte("after-resume"))
-	if appCDC.Buffered() != len("after-resume") {
-		t.Fatalf("app RX after resume buffered=%d, want %d", appCDC.Buffered(), len("after-resume"))
+	mock.cb.OnTransferComplete(mock.cb.Context, 2, false, []byte("-after-resume"))
+	var gotRX [64]byte
+	nRead, _ := appCDC.Read(gotRX[:])
+	if string(gotRX[:nRead]) != "while-halted-after-resume" {
+		t.Fatalf("app RX stream across freeze/resume = %q, want %q", gotRX[:nRead], "while-halted-after-resume")
 	}
 	mock.sentLen = 0
 	if _, err := appCDC.WriteString("resumed-tx"); err != nil {

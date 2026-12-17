@@ -143,6 +143,11 @@ type Device[ControllerT usb.DeviceController] struct {
 	debugFrozen      atomic.Bool
 	frozenInPending  uint16
 	frozenOutPending uint16
+	frozenArenaUsed  uint16
+	frozenOutOff     [MaxEndpoints]uint16
+	frozenOutLen     [MaxEndpoints]uint16
+	frozenOutHasData uint16
+	frozenOutArena   [512]byte
 
 	// Preallocated ISR scratch buffers so descriptor assembly and EP0 replies
 	// never allocate on the heap.
@@ -187,6 +192,8 @@ func (d *Device[ControllerT]) Init(ctrl ControllerT, cfg DeviceConfig) {
 	d.debugFrozen.Store(false)
 	d.frozenInPending = 0
 	d.frozenOutPending = 0
+	d.frozenArenaUsed = 0
+	d.frozenOutHasData = 0
 	d.msos20Len = 0
 
 	ctrl.SetCallbacks(usb.DeviceCallbacks{
@@ -278,13 +285,19 @@ func (d *Device[ControllerT]) hasFunction(fn Function) bool {
 // Start binds any pending auto-functions and attaches the USB controller to the bus.
 func (d *Device[ControllerT]) Start() error {
 	if !d.started {
+		prepareDebugControllerStart()
 		if err := d.AttachAutoFunctions(); err != nil {
 			return err
 		}
+		bindDebugDevice(d)
 		d.msos20Len = buildMSOS20Set(&d.msos20Desc, &d.alloc)
 		d.started = true
 	}
-	return d.ctrl.Start()
+	if err := d.ctrl.Start(); err != nil {
+		return err
+	}
+	afterDebugControllerStart()
+	return nil
 }
 
 // Stop detaches from the USB bus and disables the underlying controller.
@@ -328,13 +341,27 @@ func (d *Device[ControllerT]) SetDebugFrozen(frozen bool) {
 
 	inPend := d.frozenInPending
 	outPend := d.frozenOutPending
+	outHasData := d.frozenOutHasData
 	d.frozenInPending = 0
 	d.frozenOutPending = 0
+	d.frozenOutHasData = 0
 
 	for ep := uint8(1); ep < MaxEndpoints; ep++ {
 		mask := uint16(1) << ep
 		if (outPend & mask) != 0 {
-			d.ctrl.ArmOut(ep)
+			owner := d.alloc.epOutOwner[ep]
+			if (outHasData&mask) != 0 && owner >= 0 && uint8(owner) < d.numFns {
+				off := d.frozenOutOff[ep]
+				n := d.frozenOutLen[ep]
+				d.frozenOutOff[ep] = 0
+				d.frozenOutLen[ep] = 0
+				prev := d.activeFnIdx
+				d.activeFnIdx = owner
+				d.fns[owner].OnTransfer(d, ep, false, d.frozenOutArena[off:off+n])
+				d.activeFnIdx = prev
+			} else {
+				d.ctrl.ArmOut(ep)
+			}
 		}
 		if (inPend & mask) != 0 {
 			owner := d.alloc.epInOwner[ep]
@@ -346,6 +373,7 @@ func (d *Device[ControllerT]) SetDebugFrozen(frozen bool) {
 			}
 		}
 	}
+	d.frozenArenaUsed = 0
 }
 
 // DebugFrozen reports whether non-debug functions are currently frozen.
@@ -488,6 +516,8 @@ func (d *Device[ControllerT]) onBusReset() {
 	}
 	d.frozenInPending = 0
 	d.frozenOutPending = 0
+	d.frozenArenaUsed = 0
+	d.frozenOutHasData = 0
 
 	for i := uint8(0); i < d.numFns; i++ {
 		if !d.isFnAllowed(int8(i)) {
@@ -770,11 +800,21 @@ func (d *Device[ControllerT]) onTransferComplete(ep uint8, dirIn bool, data []by
 	if !d.isFnAllowed(owner) {
 		// Target is halted in debug freeze: leave OUT endpoint un-armed so USB
 		// hardware cleanly NAKs further host packets without touching paused
-		// application buffers, and remember pending status for resume.
+		// application buffers, and stage the single pre-armed OUT packet so zero
+		// hardware-ACKed bytes are lost across SetDebugFrozen(false).
+		mask := uint16(1) << ep
 		if dirIn {
-			d.frozenInPending |= uint16(1) << ep
+			d.frozenInPending |= mask
 		} else {
-			d.frozenOutPending |= uint16(1) << ep
+			d.frozenOutPending |= mask
+			if (d.frozenOutHasData&mask) == 0 && int(d.frozenArenaUsed)+len(data) <= len(d.frozenOutArena) {
+				off := d.frozenArenaUsed
+				copy(d.frozenOutArena[off:], data)
+				d.frozenOutOff[ep] = off
+				d.frozenOutLen[ep] = uint16(len(data))
+				d.frozenArenaUsed += uint16(len(data))
+				d.frozenOutHasData |= mask
+			}
 		}
 		return
 	}
