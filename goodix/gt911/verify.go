@@ -4,7 +4,8 @@ const (
 	configPayloadLength = regConfigEnd - regConfigStart + 1 // 184: 0x8047..0x80FE
 	configTotalLength   = configPayloadLength + 2           // + checksum + fresh = 186
 
-	configTouchNumberOffset = regTouchNumber - regConfigStart
+	configTouchNumberOffset   = regTouchNumber - regConfigStart
+	configModuleSwitch1Offset = regModuleSwitch1 - regConfigStart
 )
 
 const (

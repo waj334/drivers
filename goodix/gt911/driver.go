@@ -73,6 +73,7 @@ const (
 	ErrBufferTooSmall  Error = "gt911: touch buffer is too small"
 	ErrBadConfigLength Error = "gt911: bad configuration length"
 	ErrClockFrequency  Error = "gt911: unsupported i2c clock frequency"
+	ErrIRQMode         Error = "gt911: the controller has no trigger for this IRQ mode"
 )
 
 type TouchPoint struct {
@@ -118,6 +119,22 @@ const (
 	InterruptHighLevel   InterruptTrigger = 3
 )
 
+// interruptTrigger returns the GT911 trigger (Module_Switch1 bits 1:0) that
+// raises mode on the MCU pin.
+func interruptTrigger(mode pin.IRQMode) (InterruptTrigger, error) {
+	switch mode {
+	case pin.RisingEdge:
+		return InterruptRisingEdge, nil
+	case pin.FallingEdge:
+		return InterruptFallingEdge, nil
+	case pin.LowLevel:
+		return InterruptLowLevel, nil
+	case pin.HighLevel:
+		return InterruptHighLevel, nil
+	}
+	return 0, ErrIRQMode
+}
+
 type TouchHandler func([]TouchPoint)
 
 type GT911[
@@ -136,6 +153,10 @@ type GT911[
 	maxTouches  uint8
 
 	irqMode pin.IRQMode
+	trigger InterruptTrigger
+
+	releaseTimeout time.Duration
+	lastReport     time.Time
 
 	onTouch         TouchHandler
 	readInInterrupt bool
@@ -169,9 +190,19 @@ type Config[
 	YResolution uint16
 	MaxTouches  uint8
 
-	// IRQMode is the INT edge to interrupt on. It must match the trigger
-	// configured in the GT911 (register 0x804D). Zero selects pin.RisingEdge.
+	// IRQMode is the INT condition to interrupt on: pin.RisingEdge (the
+	// default when zero), pin.FallingEdge, pin.LowLevel or pin.HighLevel. Init
+	// writes the matching trigger into the GT911's configuration (Module_Switch1,
+	// 0x804D), so the two always agree.
 	IRQMode pin.IRQMode
+
+	// ReleaseTimeout, if non-zero, makes Poll report a release (OnTouch with no
+	// points) when touches are down and no report has come for this long. The
+	// GT911 reports about every 10 ms while touched, so a missed release report
+	// (a lost interrupt, or a read that raced the update) would otherwise leave
+	// the touches down. Poll must then keep being called while Touching
+	// reports true, not only on interrupts. 100 ms is a reasonable value.
+	ReleaseTimeout time.Duration
 
 	// OnTouch is called by HandleInterrupt/Poll after a successful coordinate read.
 	// The slice is backed by the driver; copy it if it must outlive the callback.
@@ -196,6 +227,10 @@ func NewGT911[
 	if irqMode == pin.NoEdge {
 		irqMode = pin.RisingEdge
 	}
+	trigger, err := interruptTrigger(irqMode)
+	if err != nil {
+		return nil, err
+	}
 
 	maxTouches := config.MaxTouches
 	if maxTouches == 0 {
@@ -218,6 +253,9 @@ func NewGT911[
 		maxTouches:  maxTouches,
 
 		irqMode: irqMode,
+		trigger: trigger,
+
+		releaseTimeout: config.ReleaseTimeout,
 
 		onTouch:         config.OnTouch,
 		readInInterrupt: config.ReadInInterrupt,
@@ -262,6 +300,9 @@ func (g *GT911[TransportT, PinT]) Init() error {
 	return nil
 }
 
+// SetupConfig sets the maximum number of touches and the INT trigger (to
+// match the IRQ mode the driver was given) in the GT911's configuration, and
+// writes it back with a new checksum.
 func (g *GT911[TransportT, PinT]) SetupConfig(maxTouches uint8) error {
 	var cfg [configTotalLength]byte
 
@@ -285,6 +326,7 @@ func (g *GT911[TransportT, PinT]) SetupConfig(maxTouches uint8) error {
 	}
 
 	cfg[configTouchNumberOffset] = maxTouches
+	cfg[configModuleSwitch1Offset] = (cfg[configModuleSwitch1Offset] &^ 0x03) | byte(g.trigger)
 	cfg[configPayloadLength] = ConfigChecksum(cfg[:configPayloadLength])
 	cfg[configPayloadLength+1] = 1 // Config_Fresh
 
@@ -331,8 +373,16 @@ func (g *GT911[TransportT, PinT]) Pending() bool {
 	return g.irqPending
 }
 
+// Touches returns the touches of the last report, or none once they have
+// been released.
 func (g *GT911[TransportT, PinT]) Touches() []TouchPoint {
 	return g.touches[:g.touchCount]
+}
+
+// Touching reports whether any touch is down, as of the last report. With
+// ReleaseTimeout set, keep calling Poll while it is true.
+func (g *GT911[TransportT, PinT]) Touching() bool {
+	return g.touchCount > 0
 }
 
 func (g *GT911[TransportT, PinT]) ReadInfo() (Info, error) {
@@ -403,6 +453,10 @@ func (g *GT911[TransportT, PinT]) ReadTouchPoints(dst []TouchPoint) (TouchStatus
 	return status, nil
 }
 
+// Poll reads a new report if the GT911 has one and returns the current
+// touches: the new report's, or the last report's if there is none. OnTouch
+// is called for each new report, and for a release that ReleaseTimeout
+// detects.
 func (g *GT911[TransportT, PinT]) Poll() (TouchStatus, []TouchPoint, error) {
 	status, err := g.ReadTouchPoints(g.touches[:])
 	if err != nil {
@@ -410,14 +464,21 @@ func (g *GT911[TransportT, PinT]) Poll() (TouchStatus, []TouchPoint, error) {
 		return status, nil, err
 	}
 
-	if status.Ready {
+	switch {
+	case status.Ready:
 		g.touchCount = int(status.Count)
-	} else {
+		if g.releaseTimeout != 0 {
+			g.lastReport = time.Now()
+		}
+	case g.releaseTimeout != 0 && g.touchCount > 0 && time.Since(g.lastReport) > g.releaseTimeout:
+		// The release report never came: report it now.
 		g.touchCount = 0
+	default:
+		return status, g.touches[:g.touchCount], nil
 	}
 
 	touches := g.touches[:g.touchCount]
-	if status.Ready && g.onTouch != nil {
+	if g.onTouch != nil {
 		g.onTouch(touches)
 	}
 	return status, touches, nil
