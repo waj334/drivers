@@ -242,7 +242,7 @@ func (g *GigaDisplay) initST7701() error {
 }
 
 func colmodForPixelFormat(format display.PixelFormat) (byte, error) {
-	switch format {
+	switch linkFormat(format) {
 	case display.RGB565:
 		return 0x50, nil
 	case display.RGB888:

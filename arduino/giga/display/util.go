@@ -23,6 +23,16 @@ func fillRGB888(surface display.Surface, color uint32) {
 	}
 }
 
+func fillL8(surface display.Surface, index uint8) {
+	fb := surface.Bytes()
+	for y := 0; y < surface.Height; y++ {
+		row := fb[y*surface.Stride : y*surface.Stride+surface.Width]
+		for x := range row {
+			row[x] = index
+		}
+	}
+}
+
 func fillRGB565(surface display.Surface, color uint16) {
 	fb := surface.Bytes()
 

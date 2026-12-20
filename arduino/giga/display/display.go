@@ -26,12 +26,19 @@ type GigaDisplay struct {
 	fillColor uint32
 	surface   display.Surface
 	config    PipelineConfig
+
+	// clutEnabled records that layer 1's CLUT is on: configured with one, or
+	// turned on by SetPalette or PresentWithPalette.
+	clutEnabled bool
 }
 
 type Config struct {
 	PipelineConfig PipelineConfig
 	Surface        display.Surface
-	FillColor      uint32
+
+	// FillColor is what Init clears the surface to: a color in the surface's
+	// format, or a palette index for an L8 surface.
+	FillColor uint32
 
 	ResetPin     pin.Pin
 	TEPin        pin.Pin
@@ -54,6 +61,9 @@ func (g *GigaDisplay) Configure(config Config) {
 		fillColor: config.FillColor,
 		surface:   config.Surface,
 		config:    config.PipelineConfig,
+
+		// Init's LTDC configuration turns the CLUT on if the layer has one.
+		clutEnabled: config.PipelineConfig.LTDC.Layers[0].CLUT != nil,
 	}
 }
 
@@ -96,6 +106,77 @@ func (g *GigaDisplay) Present(surface display.Surface) error {
 	return nil
 }
 
+// paletteTimeout bounds the wait for a vertical blanking period: two frames
+// at the panel's ~51 Hz refresh.
+const paletteTimeout = 40 * time.Millisecond
+
+// SetPalette replaces the palette an L8 surface scans out through. It waits
+// for the next vertical blanking period and loads the LTDC CLUT there, so the
+// change never tears; call it after Init. Entries are 0x00RRGGBB. To start
+// with a palette instead of a blank screen, set the layer's CLUT in the
+// PipelineConfig (PipelineConfig.LTDC.Layers[0].CLUT) before Init.
+func (g *GigaDisplay) SetPalette(palette *ltdc.CLUT) error {
+	if g.surface.Format != display.L8 {
+		return display.ErrInvalidPixelFormat
+	}
+	if err := g.LTDC.LoadCLUTInVerticalBlank(ltdc.Layer1, palette, paletteTimeout); err != nil {
+		return err
+	}
+	// A pipeline configured without a CLUT starts with it disabled.
+	if err := g.LTDC.EnableCLUT(ltdc.Layer1, true, true); err != nil {
+		return err
+	}
+	g.clutEnabled = true
+	return nil
+}
+
+// PresentWithPalette scans out surface, an L8 surface, through palette from
+// the same frame on, without waiting for a second vertical blank. It
+// schedules the framebuffer switch for the next vertical blanking period,
+// waits for it without sleeping, and loads the CLUT straight away, well
+// inside the blanking period (about 1.7 ms here). A nil palette makes it
+// Present.
+func (g *GigaDisplay) PresentWithPalette(surface display.Surface, palette *ltdc.CLUT) error {
+	if palette == nil {
+		return g.Present(surface)
+	}
+	if err := validateSurface(surface); err != nil {
+		return err
+	}
+	if surface.Format != display.L8 {
+		return display.ErrInvalidPixelFormat
+	}
+
+	// Schedule the switch, then spin until the vertical-blank reload has
+	// happened: WaitVerticalBlank re-arms the same reload and returns as soon
+	// as the LTDC clears it.
+	if err := g.LTDC.SetLayerFramebuffer(ltdc.Layer1, surface.Ptr, true); err != nil {
+		return err
+	}
+	if err := g.LTDC.WaitVerticalBlank(paletteTimeout); err != nil {
+		return err
+	}
+	g.surface = surface
+
+	if err := g.LTDC.LoadCLUT(ltdc.Layer1, palette); err != nil {
+		return err
+	}
+	if !g.clutEnabled {
+		// Still in the blanking period, so an immediate reload doesn't tear.
+		if err := g.LTDC.EnableCLUT(ltdc.Layer1, true, false); err != nil {
+			return err
+		}
+		g.clutEnabled = true
+	}
+	return nil
+}
+
+// WaitVBlank waits for the start of the panel's next vertical blanking
+// period.
+func (g *GigaDisplay) WaitVBlank() error {
+	return g.LTDC.WaitVerticalBlank(paletteTimeout)
+}
+
 // Init mirrors Arduino's dsi_init followed by st7701_init.
 //
 // The important ordering detail is that LTDC global timing is enabled before
@@ -112,6 +193,8 @@ func (g *GigaDisplay) Init() error {
 
 	// Fill the buffer with white pixels.
 	switch g.surface.Format {
+	case display.L8:
+		fillL8(g.surface, uint8(g.fillColor))
 	case display.RGB565:
 		fillRGB565(g.surface, uint16(g.fillColor))
 	case display.RGB888:
@@ -350,6 +433,8 @@ func (g *GigaDisplay) dcsRead(cmd byte) (byte, error) {
 
 func bytesPerPixel(format display.PixelFormat) (int, error) {
 	switch format {
+	case display.L8:
+		return 1, nil
 	case display.RGB565:
 		return 2, nil
 	case display.RGB888:
@@ -361,6 +446,8 @@ func bytesPerPixel(format display.PixelFormat) (int, error) {
 
 func ltdcPixelFormat(format display.PixelFormat) (ltdc.PixelFormat, error) {
 	switch format {
+	case display.L8:
+		return ltdc.PixelFormatL8, nil
 	case display.RGB565:
 		return ltdc.PixelFormatRGB565, nil
 	case display.RGB888:

@@ -43,7 +43,7 @@ const (
 // bytes per pixel to pull out of the LTDC FIFO, so a mismatch against COLC
 // makes the link under/over-fetch and the active line is truncated or wrapped.
 func dsiColorFormat(format display.PixelFormat) (dsihost.ColorCoding, dsihost.ColorMux, error) {
-	switch format {
+	switch linkFormat(format) {
 	case display.RGB565:
 		return dsihost.ColorRGB565, dsihost.ColorMux16Bit1, nil
 
@@ -53,6 +53,16 @@ func dsiColorFormat(format display.PixelFormat) (dsihost.ColorCoding, dsihost.Co
 	default:
 		return 0, 0, display.ErrInvalidPixelFormat
 	}
+}
+
+// linkFormat is the pixel format the LTDC sends over the DSI link for a
+// surface format. The LTDC expands L8 through its CLUT to RGB888, so the link
+// and the panel see RGB888; other formats go out unchanged.
+func linkFormat(format display.PixelFormat) display.PixelFormat {
+	if format == display.L8 {
+		return display.RGB888
+	}
+	return format
 }
 
 func scalePixelsToLaneBytes(pixels, laneByteClockHz, pixelClockHz uint32) uint32 {

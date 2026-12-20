@@ -19,10 +19,16 @@ const (
 	RGB888
 	XRGB8888
 	ARGB8888
+
+	// L8 is 8-bit indexed color: each byte selects an entry of a 256-color
+	// palette, which a display that supports it applies during scanout.
+	L8
 )
 
 func BytesPerPixel(format PixelFormat) (int, error) {
 	switch format {
+	case L8:
+		return 1, nil
 	case RGB565:
 		return 2, nil
 	case RGB888:
