@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s2 || esp32s3
+//go:build esp32 || esp32c3 || esp32s2 || esp32s3
 
 package radio
 
@@ -84,15 +84,21 @@ func sigoOsiFreeInternalHeapSize() uint32 {
 	if internalHasArena {
 		freeBytes := internalFreeBytes
 		osUnlock(state)
+		if internalFallbackToMainHeap {
+			freeBytes += uintptr(cRadioSbrkFreeBytes())
+		}
 		return uint32(freeBytes)
 	}
 	osUnlock(state)
 	return cRadioSbrkFreeBytes()
 }
 
-//sigo:export sigoOsiMallocInternal _sigo_osi_malloc_internal
+// tryMallocInternalArena allocates strictly from the dedicated internal-DRAM
+// arena ([__internal_heap_start, __internal_heap_end)) without falling back to
+// the main heap.
+//
 //sigo:section .iram1
-func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
+func tryMallocInternalArena(size uintptr) unsafe.Pointer {
 	if size == 0 {
 		size = 1
 	}
@@ -100,7 +106,7 @@ func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
 	initInternalArenaLocked()
 	if !internalHasArena {
 		osUnlock(state)
-		return sigoOsiMalloc(size)
+		return nil
 	}
 
 	payload := (size + (internalAlign - 1)) &^ (internalAlign - 1)
@@ -132,9 +138,11 @@ func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
 	return nil
 }
 
-//sigo:export sigoOsiCallocInternal _sigo_osi_calloc_internal
+// tryCallocInternalArena allocates zero-initialized memory strictly from the
+// dedicated internal-DRAM arena without falling back to the main heap.
+//
 //sigo:section .iram1
-func sigoOsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
+func tryCallocInternalArena(nmemb, size uintptr) unsafe.Pointer {
 	if nmemb != 0 && size > ^uintptr(0)/nmemb {
 		return nil
 	}
@@ -142,16 +150,32 @@ func sigoOsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
 	if total == 0 {
 		total = 1
 	}
-	state := osLock()
-	initInternalArenaLocked()
-	hasArena := internalHasArena
-	osUnlock(state)
-	if !hasArena {
-		return sigoOsiCalloc(nmemb, size)
-	}
-	p := sigoOsiMallocInternal(total)
+	p := tryMallocInternalArena(total)
 	if p != nil {
 		cMemset(p, 0, total)
+	}
+	return p
+}
+
+//sigo:export sigoOsiMallocInternal _sigo_osi_malloc_internal
+//sigo:section .iram1
+func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
+	p := tryMallocInternalArena(size)
+	if p == nil && (!internalHasArena || internalFallbackToMainHeap) {
+		return mallocMainHeap(size)
+	}
+	return p
+}
+
+//sigo:export sigoOsiCallocInternal _sigo_osi_calloc_internal
+//sigo:section .iram1
+func sigoOsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
+	if nmemb != 0 && size > ^uintptr(0)/nmemb {
+		return nil
+	}
+	p := tryCallocInternalArena(nmemb, size)
+	if p == nil && (!internalHasArena || internalFallbackToMainHeap) {
+		return callocMainHeap(nmemb, size)
 	}
 	return p
 }

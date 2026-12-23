@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s2 || esp32s3
+//go:build esp32 || esp32c3 || esp32s2 || esp32s3
 
 package radio
 
@@ -64,6 +64,10 @@ extern int64_t  _sigo_timer_get_time_us(void);
 extern void     _sigo_radio_write(const char *buf, int32_t len);
 
 extern int      _sigo_osi_is_in_isr(void);
+extern void*    _sigo_osi_spin_lock_create(void);
+extern void     _sigo_osi_spin_lock_delete(void *lock);
+extern uint32_t _sigo_osi_wifi_int_disable(void *wifi_int_mux);
+extern void     _sigo_osi_wifi_int_restore(void *wifi_int_mux, uint32_t tmp);
 extern void     _sigo_osi_task_yield_from_isr(void);
 
 extern void*    _sigo_osi_semphr_create(uint32_t max, uint32_t init);
@@ -206,7 +210,26 @@ int gettimeofday(struct timeval *tv, void *tz) {
     return 0;
 }
 
-#if CONFIG_IDF_TARGET_ESP32S2
+#if CONFIG_IDF_TARGET_ESP32
+static const esp_phy_init_data_t sigo_phy_init_data_default = { {
+    0x03, 0x03, 0x05, 0x09, 0x06, 0x05, 0x03, 0x06,
+    0x05, 0x04, 0x06, 0x04, 0x05, 0x00, 0x00, 0x00,
+    0x00, 0x05, 0x09, 0x06, 0x05, 0x03, 0x06, 0x05,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xfc, 0xfc, 0xfe, 0xf0, 0xf0, 0xf0, 0xe0, 0xe0,
+    0xe0, 0x18, 0x18, 0x18, 80,   72,   66,   60,
+    56,   52,   0,    1,    1,    2,    2,    3,
+    4,    5,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0
+} };
+#elif CONFIG_IDF_TARGET_ESP32S2
 static const esp_phy_init_data_t sigo_phy_init_data_default = { {
     0x80, 0x00, 0x4e, 0x4e, 0x48, 0x48, 0x48, 0x48,
     0x48, 0x48, 0x44, 0x44, 0x48, 0x48, 0x44, 0x42,
@@ -275,6 +298,12 @@ void sigo_shared_phy_enable(void) {
             uint32_t lvl = _sigo_phy_enter_critical();
             register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
             _sigo_phy_exit_critical(lvl);
+#elif CONFIG_IDF_TARGET_ESP32
+            phy_init_param_set(1);
+            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
+            uint32_t lvl = _sigo_phy_enter_critical();
+            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
+            _sigo_phy_exit_critical(lvl);
 #else
             phy_init_param_set(1);
             phy_bbpll_en_usb(true);
@@ -296,7 +325,9 @@ void sigo_shared_phy_disable(void) {
             sigo_phy_has_dig_backup = true;
 #endif
             phy_close_rf();
+#if !CONFIG_IDF_TARGET_ESP32
             phy_xpd_tsens();
+#endif
         }
     }
     _sigo_osi_phy_disable_clock();
@@ -307,7 +338,9 @@ void _sigo_radio_phy_init_flag_reset(void) {
     sigo_phy_calibrated = false;
 #if !CONFIG_IDF_TARGET_ESP32S2
     sigo_phy_has_dig_backup = false;
+#if !CONFIG_IDF_TARGET_ESP32
     phy_init_flag();
+#endif
 #endif
 }
 
@@ -348,6 +381,12 @@ static int sigo_coex_xtal_freq_get(void) {
 
 static coex_adapter_funcs_t sigo_coex_adapter_funcs = {
     ._version              = COEX_ADAPTER_VERSION,
+#if CONFIG_IDF_TARGET_ESP32
+    ._spin_lock_create     = _sigo_osi_spin_lock_create,
+    ._spin_lock_delete     = _sigo_osi_spin_lock_delete,
+    ._int_disable          = _sigo_osi_wifi_int_disable,
+    ._int_enable           = _sigo_osi_wifi_int_restore,
+#endif
     ._task_yield_from_isr  = _sigo_osi_task_yield_from_isr,
     ._semphr_create        = _sigo_osi_semphr_create,
     ._semphr_delete        = _sigo_osi_semphr_delete,

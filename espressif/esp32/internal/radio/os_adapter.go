@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s2 || esp32s3
+//go:build esp32 || esp32c3 || esp32s2 || esp32s3
 
 package radio
 
@@ -1031,9 +1031,8 @@ func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnE
 // GC-Cooperative Heap Allocators
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiMalloc _sigo_osi_malloc
 //sigo:section .iram1
-func sigoOsiMalloc(size uintptr) unsafe.Pointer {
+func mallocMainHeap(size uintptr) unsafe.Pointer {
 	if size == 0 {
 		size = 1
 	}
@@ -1043,9 +1042,8 @@ func sigoOsiMalloc(size uintptr) unsafe.Pointer {
 	return runtimeCCalloc(1, size)
 }
 
-//sigo:export sigoOsiCalloc _sigo_osi_calloc
 //sigo:section .iram1
-func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
+func callocMainHeap(nmemb, size uintptr) unsafe.Pointer {
 	total := nmemb * size
 	if total == 0 {
 		total = 1
@@ -1058,6 +1056,26 @@ func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
 		return p
 	}
 	return runtimeCCalloc(nmemb, size)
+}
+
+//sigo:export sigoOsiMalloc _sigo_osi_malloc
+//sigo:section .iram1
+func sigoOsiMalloc(size uintptr) unsafe.Pointer {
+	p := mallocMainHeap(size)
+	if p == nil && internalFallbackToMainHeap {
+		p = tryMallocInternalArena(size)
+	}
+	return p
+}
+
+//sigo:export sigoOsiCalloc _sigo_osi_calloc
+//sigo:section .iram1
+func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
+	p := callocMainHeap(nmemb, size)
+	if p == nil && internalFallbackToMainHeap {
+		p = tryCallocInternalArena(nmemb, size)
+	}
+	return p
 }
 
 //sigo:export sigoOsiZalloc _sigo_osi_zalloc

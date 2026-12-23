@@ -1,16 +1,16 @@
 Third-Party Notices for pkg.si-go.dev/drivers/espressif/esp32/wifi
 ==================================================================
 
-This package includes precompiled ESP32-C3, ESP32-S2, and ESP32-S3 wireless/PHY
+This package includes precompiled ESP32, ESP32-C3, ESP32-S2, and ESP32-S3 wireless/PHY
 static libraries, C headers, and mask ROM symbol definitions distributed by
 Espressif Systems (Shanghai) CO LTD and the esp-rs project:
 
 1. Precompiled Wi-Fi MAC, WPA supplicant, PHY, and coexistence libraries
-   (`lib/{esp32c3,esp32s2,esp32s3}/*.a` and
-   `../internal/radio/lib/{esp32c3,esp32s2,esp32s3}/*.a`) and C headers
+   (`lib/{esp32,esp32c3,esp32s2,esp32s3}/*.a` and
+   `../internal/radio/lib/{esp32,esp32c3,esp32s2,esp32s3}/*.a`) and C headers
    (`../internal/radio/include/`):
    - Source: https://github.com/esp-rs/esp-wifi-sys
-   - Crates: esp-wifi-sys-esp32c3, esp-wifi-sys-esp32s2, esp-wifi-sys-esp32s3 v0.3.0
+   - Crates: esp-wifi-sys-esp32, esp-wifi-sys-esp32c3, esp-wifi-sys-esp32s2, esp-wifi-sys-esp32s3 v0.3.0
    - Commit: 34d9bb19fba5ec5fa8a68d340a1081877bd88c97
    - Upstream: Espressif esp-wireless-drivers-3rdparty (esp32-wifi-lib,
      esp-phy-lib, esp-coex-lib, wpa_supplicant)
@@ -18,8 +18,8 @@ Espressif Systems (Shanghai) CO LTD and the esp-rs project:
      Espressif wireless/PHY libraries licensed under Apache License 2.0.
      See LICENSE-APACHE and LICENSE-MIT in this directory.
 
-2. ESP32-C3, ESP32-S2, and ESP32-S3 mask ROM symbol address definitions
-   (`../internal/radio/ld/{esp32c3,esp32s2,esp32s3}_rom.ld`):
+2. ESP32, ESP32-C3, ESP32-S2, and ESP32-S3 mask ROM symbol address definitions
+   (`../internal/radio/ld/{esp32,esp32c3,esp32s2,esp32s3}_rom.ld`):
    - Source: https://github.com/esp-rs/esp-hal (esp-rom-sys) / ESP-IDF
    - Copyright (c) 2020-2026 Espressif Systems (Shanghai) CO LTD
    - License: Apache License 2.0 (see LICENSE-APACHE).

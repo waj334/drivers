@@ -1,4 +1,4 @@
-//go:build esp32c3 || esp32s2 || esp32s3
+//go:build esp32 || esp32c3 || esp32s2 || esp32s3
 
 package wifi
 
@@ -260,7 +260,11 @@ extern uint32_t coex_status_get(uint8_t bitmap);
 extern int      coex_wifi_request(uint32_t event, uint32_t latency, uint32_t duration);
 extern int      coex_wifi_release(uint32_t event);
 extern int      coex_wifi_channel_set(uint8_t primary, uint8_t secondary);
+#if CONFIG_IDF_TARGET_ESP32
+static int sigo_coex_pti_get(uint32_t event, uint8_t *pti) { (void)event; if (pti != NULL) *pti = 0; return 0; }
+#else
 extern int      coex_pti_get(uint32_t event, uint8_t *pti);
+#endif
 extern int      coex_schm_flexible_period_set(uint8_t period);
 extern uint8_t  coex_schm_flexible_period_get(void);
 
@@ -359,7 +363,9 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._get_random                              = sigo_get_random,
     ._get_time                                = sigo_get_time,
     ._random                                  = sigo_random_ulong,
+#if !CONFIG_IDF_TARGET_ESP32 && !CONFIG_ESP_WIFI_TARGET_ESP32
     ._slowclk_cal_get                         = _sigo_osi_slowclk_cal_get,
+#endif
     ._log_write                               = sigo_log_write,
     ._log_writev                              = sigo_log_writev,
     ._log_timestamp                           = _sigo_osi_log_timestamp,
@@ -383,7 +389,11 @@ wifi_osi_funcs_t g_wifi_osi_funcs = {
     ._coex_wifi_release                       = coex_wifi_release,
     ._coex_wifi_channel_set                   = coex_wifi_channel_set,
     ._coex_event_duration_get                 = coex_event_duration_get,
+#if CONFIG_IDF_TARGET_ESP32
+    ._coex_pti_get                            = sigo_coex_pti_get,
+#else
     ._coex_pti_get                            = coex_pti_get,
+#endif
     ._coex_schm_status_bit_clear              = coex_schm_status_bit_clear,
     ._coex_schm_status_bit_set                = coex_schm_status_bit_set,
     ._coex_schm_interval_set                  = coex_schm_interval_set,

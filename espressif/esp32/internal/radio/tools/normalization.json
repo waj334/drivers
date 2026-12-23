@@ -218,6 +218,123 @@
       "absolute": 102217,
       "folded": 83012,
       "markers": 64059
+    },
+    {
+      "path": "espressif/esp32/bluetooth/lib/esp32/libbtdm_app.a",
+      "original_sha256": "358899ccf9ee4ad6e212ce744aaa8f7bc96ed9bb706193b82d32d78b5bab83e2",
+      "normalized_sha256": "5bdca70a65187eee9ed843c799272e54b2afd87d8180264283ebf51123ce1178",
+      "objects": 74,
+      "absolute": 12261,
+      "folded": 6521,
+      "markers": 1230
+    },
+    {
+      "path": "espressif/esp32/internal/radio/lib/esp32/libcoexist.a",
+      "original_sha256": "ba2406f9e228b10b86a5c496dd5517a1d437b1677fd6b21e0f6588d3900b8a70",
+      "normalized_sha256": "7f28b6e8dcae04e9db96f703e57bc1c747d45a060ea4b22e9b79952a2290d2ac",
+      "objects": 11,
+      "absolute": 1560,
+      "folded": 788,
+      "markers": 199
+    },
+    {
+      "path": "espressif/esp32/internal/radio/lib/esp32/libphy.a",
+      "original_sha256": "c2521071695734afa8f6f1ca3d3b604a1d08dd63fe52060449a11cfe8bac5740",
+      "normalized_sha256": "0c47761ba4d7cdb0e4674650e9cd02a7d61d3556e18b20609c2f0caf66d56612",
+      "objects": 6,
+      "absolute": 22433,
+      "folded": 19553,
+      "markers": 8781
+    },
+    {
+      "path": "espressif/esp32/internal/radio/lib/esp32/librtc.a",
+      "original_sha256": "e3411aeeb48d1da8acd304808290196baa0d6a2397db1a0c7741abee85dade61",
+      "normalized_sha256": "1ee5205fbff89cd8f1a9e5e63bbc6ad11dacbdce66fe0bf36e4feb3fc30421a6",
+      "objects": 7,
+      "absolute": 7096,
+      "folded": 6059,
+      "markers": 2979
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libcore.a",
+      "original_sha256": "a4836cf0896b0ce4c1630109ebe26e9553d9d64e980565aa34f4f18fbadba950",
+      "normalized_sha256": "dcd425ac966f758a883544261e5864dc18fa5c7cfc46a543c6e5ac8f5e1b7045",
+      "objects": 1,
+      "absolute": 51,
+      "folded": 17,
+      "markers": 6
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libespnow.a",
+      "original_sha256": "85d3a3d7a4d435e91c6378aa7fc4336b5d769baa288a4ec738a3d5ddbb9f217c",
+      "normalized_sha256": "0b922daed722f3e5e7b7dc2a143cd2b03be9445ea547135139ff32c6ec9287c7",
+      "objects": 2,
+      "absolute": 1025,
+      "folded": 573,
+      "markers": 111
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libmesh.a",
+      "original_sha256": "e2b9abeff2776f53bc2c0b1de5cf689ef8f5a71068cdb4ea9c39ec533c066313",
+      "normalized_sha256": "f3d697ad9a9ee3cec1d178401c7f3ac7fae370e87f0a470e9cd26966a169bfd9",
+      "objects": 15,
+      "absolute": 15273,
+      "folded": 8164,
+      "markers": 2586
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libnet80211.a",
+      "original_sha256": "018dd68296790dadf4b4e9632f174d6c3a685ef786ec9d7429d3c4c6439f0cf1",
+      "normalized_sha256": "a2c8aaec062624ca21d15f079a38b90490d5c4074c745527e918545a48abe6e4",
+      "objects": 50,
+      "absolute": 25141,
+      "folded": 12263,
+      "markers": 5065
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libpp.a",
+      "original_sha256": "779b433254f3269b0a75b7e11eadaa113b310970cc160f473691d1835001b808",
+      "normalized_sha256": "662f74d4a990d4e3d928cb6c738349eb941a54992bb6bf3f1445c56cd68559e9",
+      "objects": 30,
+      "absolute": 8922,
+      "folded": 4190,
+      "markers": 1362
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libregulatory.a",
+      "original_sha256": "e4292b359a6d8d8c5bc83edf0adac9ac30fe61f2ace8827f2858392217c7105c",
+      "normalized_sha256": "a9de9dbead1f37287edbe8459e6909790edaf2776ee1118c258044a1bea471f2",
+      "objects": 1,
+      "absolute": 129,
+      "folded": 122,
+      "markers": 0
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libsmartconfig.a",
+      "original_sha256": "c16ce48dc75c96c955fb3d6f731f9cac61ddca5273293bfb85587d5212d932c1",
+      "normalized_sha256": "983020bae94c383a801c7ceb2af51c5503054c26c78e7e3c19bfc541da82fad2",
+      "objects": 8,
+      "absolute": 2793,
+      "folded": 1577,
+      "markers": 473
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libwapi.a",
+      "original_sha256": "c4c7ca0d60e00147f47e1d1b9e0c7fbffd115f4279037acfd2bcdc18982fbd13",
+      "normalized_sha256": "c613a1518d33ff0ae5944699244ca9f3b6299fb980078fd3f67654956b7bcf86",
+      "objects": 3,
+      "absolute": 701,
+      "folded": 351,
+      "markers": 154
+    },
+    {
+      "path": "espressif/esp32/wifi/lib/esp32/libwpa_supplicant.a",
+      "original_sha256": "5699a493498bbec65ff6d93ed28432ff00a623190feea0216d1d7db9dae18448",
+      "normalized_sha256": "3921aa8d1238e5ac4737c264347de562bc3bf1dc776b61b6a7ab2f2fea7e779e",
+      "objects": 111,
+      "absolute": 108780,
+      "folded": 89582,
+      "markers": 64002
     }
   ]
 }

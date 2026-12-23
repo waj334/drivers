@@ -81,9 +81,9 @@ func TestParseAdvReportsLegacyAndExtended(t *testing.T) {
 		0x00,         // SID
 		0x09,         // Tx_Power
 		byte(rssi29), // RSSI
-		0x00, 0x00,             // Periodic_Adv_Interval
-		0x00,                   // Direct_Addr_Type
-		0, 0, 0, 0, 0, 0,       // Direct_Addr
+		0x00, 0x00,   // Periodic_Adv_Interval
+		0x00,             // Direct_Addr_Type
+		0, 0, 0, 0, 0, 0, // Direct_Addr
 		byte(len(ad)),
 	)
 	ext = append(ext, ad...)

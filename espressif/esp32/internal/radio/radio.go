@@ -1,8 +1,8 @@
-//go:build esp32c3 || esp32s2 || esp32s3
+//go:build esp32 || esp32c3 || esp32s2 || esp32s3
 
 // Package radio provides the 2.4 GHz modem power domain, RF PHY calibration,
 // Wi-Fi/BLE software coexistence, MAC readout, and OS adaptation layer that
-// esp32/wifi and esp32/bluetooth share on the ESP32-C3, ESP32-S2, and ESP32-S3.
+// esp32/wifi and esp32/bluetooth share on the ESP32, ESP32-C3, ESP32-S2, and ESP32-S3.
 package radio
 
 import (
