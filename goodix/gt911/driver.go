@@ -167,8 +167,11 @@ type GT911[
 	touchCount int
 	touches    [MaxTouchPoints]TouchPoint
 
-	// One shared scratch buffer keeps register writes allocation-free.
+	// One shared scratch buffer keeps register writes and status reads
+	// allocation-free. reg holds the register address of a read, apart from
+	// scratch because reads also use scratch as their destination.
 	scratch [maxWriteLength]byte
+	reg     [2]byte
 }
 
 type Config[
@@ -401,8 +404,8 @@ func (g *GT911[TransportT, PinT]) ReadInfo() (Info, error) {
 }
 
 func (g *GT911[TransportT, PinT]) ReadTouchStatus() (TouchStatus, error) {
-	var buf [1]byte
-	if err := g.readRegisters(regCoordinateStatus, buf[:]); err != nil {
+	buf := g.scratch[:1]
+	if err := g.readRegisters(regCoordinateStatus, buf); err != nil {
 		return TouchStatus{}, err
 	}
 	return decodeStatus(buf[0]), nil
@@ -616,8 +619,10 @@ func (g *GT911[TransportT, PinT]) writeCommand(command byte) error {
 }
 
 func (g *GT911[TransportT, PinT]) writeRegister(reg uint16, value byte) error {
-	buf := [1]byte{value}
-	return g.writeRegisters(reg, buf[:])
+	// writeRegisters puts the data at this offset anyway.
+	data := g.scratch[2:3]
+	data[0] = value
+	return g.writeRegisters(reg, data)
 }
 
 func (g *GT911[TransportT, PinT]) writeRegisters(reg uint16, data []byte) error {
@@ -634,9 +639,9 @@ func (g *GT911[TransportT, PinT]) writeRegisters(reg uint16, data []byte) error 
 }
 
 func (g *GT911[TransportT, PinT]) readRegisters(reg uint16, dst []byte) error {
-	addr := [2]byte{byte(reg >> 8), byte(reg)}
+	g.reg = [2]byte{byte(reg >> 8), byte(reg)}
 
-	return g.i2c.Tx(g.address, addr[:], dst)
+	return g.i2c.Tx(g.address, g.reg[:], dst)
 }
 
 func decodeStatus(value byte) TouchStatus {
