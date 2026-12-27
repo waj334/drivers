@@ -4,5 +4,5 @@ go 1.23.0
 
 require (
 	golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b
-	pkg.si-go.dev/chip v0.0.0-20261226015257-fc3a1401eabd
+	pkg.si-go.dev/chip v0.0.0-20261227212352-24a4ae6753e0
 )
