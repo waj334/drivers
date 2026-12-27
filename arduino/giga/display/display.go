@@ -147,20 +147,12 @@ func (g *GigaDisplay) PresentWithPalette(surface display.Surface, palette *ltdc.
 		return display.ErrInvalidPixelFormat
 	}
 
-	// Schedule the switch, then spin until the vertical-blank reload has
-	// happened: WaitVerticalBlank re-arms the same reload and returns as soon
-	// as the LTDC clears it.
-	if err := g.LTDC.SetLayerFramebuffer(ltdc.Layer1, surface.Ptr, true); err != nil {
-		return err
-	}
-	if err := g.LTDC.WaitVerticalBlank(paletteTimeout); err != nil {
+	// Arm a single vertical-blank reload for the new framebuffer and upload
+	// the CLUT immediately upon VBlank without re-arming SRCR.VBR.
+	if err := g.LTDC.SetLayerFramebufferAndLoadCLUT(ltdc.Layer1, surface.Ptr, palette, paletteTimeout); err != nil {
 		return err
 	}
 	g.surface = surface
-
-	if err := g.LTDC.LoadCLUT(ltdc.Layer1, palette); err != nil {
-		return err
-	}
 	if !g.clutEnabled {
 		// Still in the blanking period, so an immediate reload doesn't tear.
 		if err := g.LTDC.EnableCLUT(ltdc.Layer1, true, false); err != nil {
