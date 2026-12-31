@@ -2,511 +2,320 @@
 
 package radio
 
-// The include paths, libraries and ROM symbols of each chip are in
-// cgo_<chip>.go.
+import (
+	radioc "c/./radio_headers.h"
+	"c/stdio"
+	"runtime/cgo"
+	"sync/atomic"
+	"unsafe"
+)
 
-/*
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/time.h>
-#include <unistd.h>
+//sigo:extern __heap_end
+var __heap_end byte
 
-#ifndef SIGO_ESP32_CGO_TYPES_DEFINED
-#define SIGO_ESP32_CGO_TYPES_DEFINED
-typedef int      _lock_t;
-typedef uint32_t TickType_t;
-typedef uint32_t UBaseType_t;
-typedef int32_t  BaseType_t;
-typedef void*    QueueHandle_t;
-typedef void*    esp_netif_t;
-typedef void*    esp_netif_inherent_config_t;
+//sigo:extern cRealFree __real_free
+func cRealFree(ptr unsafe.Pointer)
 
-struct ets_timer {
-    void     *next;
-    uint32_t  expire;
-    uint32_t  period;
-    void    (*func)(void *priv);
-    void     *priv;
-};
-#endif
+//sigo:extern cSbrk sbrk
+func cSbrk(incr int32) unsafe.Pointer
 
-#include "sdkconfig.h"
-#include "soc/soc_caps.h"
-#include "esp_err.h"
-#include "esp_phy_init.h"
-#include "phy.h"
-#include "esp_coexist_internal.h"
-#include "esp_coexist_adapter.h"
-#include "esp_event_base.h"
+var radioDebugEnabled atomic.Bool
 
+func cRadioSetDebug(enabled int32) {
+	radioDebugEnabled.Store(enabled != 0)
+}
 
-// Go-exported OS adapter & hardware callbacks.
-extern char     __heap_end;
-extern char     __internal_heap_start[];
-extern char     __internal_heap_end[];
-extern void     __real_free(void *ptr);
-extern void     _sigo_internal_free(void *ptr);
-
-extern uint32_t _sigo_phy_enter_critical(void);
-extern void     _sigo_phy_exit_critical(uint32_t level);
-extern bool     _sigo_interrupts_disabled(void);
-extern uint32_t _sigo_phy_dport_reg_read(uint32_t reg);
-extern uint32_t _sigo_phy_rtc_get_xtal(void);
-extern uint8_t  _sigo_phy_chip_rev_major(void);
-extern void     _sigo_fill_random(void *dst, uint32_t len);
-extern uint32_t _sigo_random_u32(void);
-extern int64_t  _sigo_timer_get_time_us(void);
-extern void     _sigo_radio_write(const char *buf, int32_t len);
-
-extern int      _sigo_osi_is_in_isr(void);
-extern void*    _sigo_osi_spin_lock_create(void);
-extern void     _sigo_osi_spin_lock_delete(void *lock);
-extern uint32_t _sigo_osi_wifi_int_disable(void *wifi_int_mux);
-extern void     _sigo_osi_wifi_int_restore(void *wifi_int_mux, uint32_t tmp);
-extern void     _sigo_osi_task_yield_from_isr(void);
-
-extern void*    _sigo_osi_semphr_create(uint32_t max, uint32_t init);
-extern void     _sigo_osi_semphr_delete(void *semphr);
-extern int32_t  _sigo_osi_semphr_take(void *semphr, uint32_t block_time_tick);
-extern int32_t  _sigo_osi_semphr_give(void *semphr);
-extern int32_t  _sigo_osi_semphr_take_from_isr(void *semphr);
-extern int32_t  _sigo_osi_semphr_give_from_isr(void *semphr);
-
-extern void     _sigo_osi_task_delay(uint32_t tick);
-
-extern void*    _sigo_osi_malloc(size_t size);
-extern void*    _sigo_osi_malloc_internal(size_t size);
-extern void     _sigo_osi_free(void *ptr);
+// ---------------------------------------------------------------------------
+// Heap Wrapper & sbrk Free-Space Probe
+// ---------------------------------------------------------------------------
 
 // Route direct C free() calls from vendor blobs (e.g. libpp's hal_crypto.o) to
 // the internal-DRAM arena when ptr belongs to [__internal_heap_start, __internal_heap_end).
-void __attribute__((section(".iram1"))) __wrap_free(void *ptr) {
-    uintptr_t p = (uintptr_t)ptr;
-    if (p >= (uintptr_t)__internal_heap_start && p < (uintptr_t)__internal_heap_end) {
-        _sigo_internal_free(ptr);
-        return;
-    }
-    __real_free(ptr);
+//
+//sigo:export wrapFree __wrap_free
+//sigo:section .iram1
+func wrapFree(ptr unsafe.Pointer) {
+	if isInternalPtr(ptr) {
+		sigoInternalFree(ptr)
+		return
+	}
+	cRealFree(ptr)
 }
 
-static inline uint32_t _sigo_radio_sbrk_free_bytes(void) {
-    void *brk = sbrk(0);
-    uintptr_t cur = (uintptr_t)brk;
-    uintptr_t end = (uintptr_t)&__heap_end;
-    if (end > cur) {
-        return (uint32_t)(end - cur);
-    }
-    return 0;
-}
-
-extern void     _sigo_osi_timer_disarm(void *timer);
-extern void     _sigo_osi_timer_done(void *ptimer);
-extern void     _sigo_osi_timer_setfn(void *ptimer, void *pfunction, void *parg);
-extern void     _sigo_osi_timer_arm_us(void *ptimer, uint32_t us, bool repeat);
-
-extern void     _sigo_osi_phy_enable_clock(void);
-extern void     _sigo_osi_phy_disable_clock(void);
-extern int32_t  _sigo_osi_event_post(const char *event_base, int32_t event_id, void *event_data, size_t event_data_size, uint32_t ticks_to_wait);
-
-// ---------------------------------------------------------------------------
-// Shared Debug & Logging Symbols (libphy.a, libcoexist.a, Wi-Fi & BT libs)
-// ---------------------------------------------------------------------------
-
-static int sigo_radio_debug_enabled = 0;
-
-void _sigo_radio_set_debug(int32_t enabled) {
-    sigo_radio_debug_enabled = (int)enabled;
-}
-
-void sigo_shared_vprint(const char *fmt, va_list ap) {
-    if (!sigo_radio_debug_enabled || fmt == NULL || _sigo_interrupts_disabled()) {
-        return;
-    }
-    char buf[192];
-    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
-    if (n <= 0) {
-        return;
-    }
-    if (n >= (int)sizeof(buf)) {
-        n = (int)sizeof(buf) - 1;
-    }
-    _sigo_radio_write(buf, (int32_t)n);
-}
-
-int coexist_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
-}
-int phy_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
-}
-int rtc_printf(const char *fmt, ...) {
-    va_list ap; va_start(ap, fmt); sigo_shared_vprint(fmt, ap); va_end(ap); return 0;
+//sigo:section .iram1
+func cRadioSbrkFreeBytes() uint32 {
+	cur := uintptr(cSbrk(0))
+	end := uintptr(unsafe.Pointer(&__heap_end))
+	if end > cur {
+		return uint32(end - cur)
+	}
+	return 0
 }
 
 // ---------------------------------------------------------------------------
-// PHY Low-Level Hooks & Shared Refcounted PHY Calibration (libphy.a)
+// C ABI Printf / Log Hooks
 // ---------------------------------------------------------------------------
 
-uint32_t __attribute__((section(".iram1"))) phy_enter_critical(void) {
-    return _sigo_phy_enter_critical();
+// SharedVprint formats and writes a C `va_list` log message when radio debug
+// output is enabled. Also exported as `sigo_shared_vprint` for C callers.
+func SharedVprint(fmt *byte, ap cgo.VAList) {
+	if !radioDebugEnabled.Load() || fmt == nil || sigoInterruptsDisabled() {
+		return
+	}
+	var buf [192]byte
+	n := stdio.vsnprintf(unsafe.Pointer(&buf[0]), uintptr(len(buf)), unsafe.Pointer(fmt), ap)
+	if n <= 0 {
+		return
+	}
+	if n >= int32(len(buf)) {
+		n = int32(len(buf)) - 1
+	}
+	sigoRadioWrite(&buf[0], n)
 }
 
-void __attribute__((section(".iram1"))) phy_exit_critical(uint32_t level) {
-    _sigo_phy_exit_critical(level);
+//sigo:export coexistPrintf coexist_printf
+func coexistPrintf(fmt *byte, args cgo.VarArgs) int32 {
+	SharedVprint(fmt, args.VAList())
+	return 0
 }
 
-uint32_t __attribute__((section(".iram1"))) esp_dport_access_reg_read(uint32_t reg) {
-    return _sigo_phy_dport_reg_read(reg);
+//sigo:export phyPrintf phy_printf
+func phyPrintf(fmt *byte, args cgo.VarArgs) int32 {
+	SharedVprint(fmt, args.VAList())
+	return 0
 }
 
-uint32_t __attribute__((section(".iram1"))) rtc_get_xtal(void) {
-    return _sigo_phy_rtc_get_xtal();
+//sigo:export rtcPrintf rtc_printf
+func rtcPrintf(fmt *byte, args cgo.VarArgs) int32 {
+	SharedVprint(fmt, args.VAList())
+	return 0
 }
 
-void esp_fill_random(void *buf, size_t len) {
-    _sigo_fill_random(buf, (uint32_t)len);
+// ---------------------------------------------------------------------------
+// PHY Low-Level & POSIX / ESP-IDF C ABI Symbols
+// ---------------------------------------------------------------------------
+
+//sigo:export cPhyEnterCritical phy_enter_critical
+//sigo:section .iram1
+func cPhyEnterCritical() uint32 {
+	return osLock()
 }
 
-uint32_t esp_random(void) {
-    return _sigo_random_u32();
+//sigo:export cPhyExitCritical phy_exit_critical
+//sigo:section .iram1
+func cPhyExitCritical(level uint32) {
+	osUnlock(level)
 }
 
-int64_t esp_timer_get_time(void) {
-    return _sigo_timer_get_time_us();
+//sigo:export cEspDportAccessRegRead esp_dport_access_reg_read
+//sigo:section .iram1
+func cEspDportAccessRegRead(reg uint32) uint32 {
+	return sigoPhyDportRegRead(reg)
 }
 
-esp_err_t esp_event_post(esp_event_base_t event_base, int32_t event_id, const void *event_data, size_t event_data_size, TickType_t ticks_to_wait) {
-    return _sigo_osi_event_post(event_base, event_id, (void *)event_data, event_data_size, ticks_to_wait);
+//sigo:export cRtcGetXtal rtc_get_xtal
+//sigo:section .iram1
+func cRtcGetXtal() uint32 {
+	return sigoPhyRtcGetXtal()
 }
 
-void vTaskDelay(TickType_t ticks) {
-    _sigo_osi_task_delay(ticks);
+//sigo:export cEspFillRandom esp_fill_random
+func cEspFillRandom(buf unsafe.Pointer, n uintptr) {
+	FillRandom(buf, uint32(n))
 }
 
-int usleep(useconds_t us) {
-    uint32_t ms = (uint32_t)((us + 999) / 1000);
-    if (ms == 0) ms = 1;
-    _sigo_osi_task_delay(ms);
-    return 0;
+//sigo:export cEspRandom esp_random
+func cEspRandom() uint32 {
+	return randomUint32()
 }
 
-unsigned int sleep(unsigned int seconds) {
-    _sigo_osi_task_delay((uint32_t)seconds * 1000U);
-    return 0;
+//sigo:export cEspTimerGetTime esp_timer_get_time
+func cEspTimerGetTime() int64 {
+	return int64(micros())
 }
 
-int gettimeofday(struct timeval *tv, void *tz) {
-    (void)tz;
-    if (tv != NULL) {
-        int64_t us = _sigo_timer_get_time_us();
-        tv->tv_sec  = (time_t)(us / 1000000LL);
-        tv->tv_usec = (suseconds_t)(us % 1000000LL);
-    }
-    return 0;
+//sigo:export cEspEventPost esp_event_post
+func cEspEventPost(eventBase unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr, ticksToWait uint32) int32 {
+	return OsiEventPost(eventBase, eventID, eventData, eventDataSize, ticksToWait)
 }
 
-#if CONFIG_IDF_TARGET_ESP32
-static const esp_phy_init_data_t sigo_phy_init_data_default = { {
-    0x03, 0x03, 0x05, 0x09, 0x06, 0x05, 0x03, 0x06,
-    0x05, 0x04, 0x06, 0x04, 0x05, 0x00, 0x00, 0x00,
-    0x00, 0x05, 0x09, 0x06, 0x05, 0x03, 0x06, 0x05,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xfc, 0xfc, 0xfe, 0xf0, 0xf0, 0xf0, 0xe0, 0xe0,
-    0xe0, 0x18, 0x18, 0x18, 80,   72,   66,   60,
-    56,   52,   0,    1,    1,    2,    2,    3,
-    4,    5,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0,
-    0,    0,    0,    0,    0,    0,    0,    0
-} };
-#elif CONFIG_IDF_TARGET_ESP32S2
-static const esp_phy_init_data_t sigo_phy_init_data_default = { {
-    0x80, 0x00, 0x4e, 0x4e, 0x48, 0x48, 0x48, 0x48,
-    0x48, 0x48, 0x44, 0x44, 0x48, 0x48, 0x44, 0x42,
-    0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf1
-} };
-#else
-extern void phy_bbpll_en_usb(bool en);
-extern void phy_init_flag(void);
-
-static const esp_phy_init_data_t sigo_phy_init_data_default = { {
-    0x00, 0x00, 0x50, 0x50, 0x50, 0x4c, 0x4c, 0x48,
-    0x4c, 0x48, 0x48, 0x44, 0x4a, 0x46, 0x46, 0x42,
-    0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-} };
-#endif
-
-static esp_phy_calibration_data_t sigo_phy_cal_data;
-#if !CONFIG_IDF_TARGET_ESP32S2
-static uint32_t sigo_phy_dig_regs[21];
-static bool     sigo_phy_has_dig_backup = false;
-#endif
-static int      sigo_phy_ref_count = 0;
-static bool     sigo_phy_calibrated = false;
-
-void sigo_shared_phy_enable(void) {
-    _sigo_osi_phy_enable_clock();
-    if (sigo_phy_ref_count == 0) {
-        if (sigo_phy_calibrated) {
-            phy_wakeup_init();
-#if !CONFIG_IDF_TARGET_ESP32S2
-            if (sigo_phy_has_dig_backup) {
-                phy_dig_reg_backup(false, sigo_phy_dig_regs);
-                sigo_phy_has_dig_backup = false;
-            }
-#endif
-        } else {
-#if CONFIG_IDF_TARGET_ESP32S2
-            phy_eco_version_sel(_sigo_phy_chip_rev_major());
-            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
-            uint32_t lvl = _sigo_phy_enter_critical();
-            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
-            _sigo_phy_exit_critical(lvl);
-#elif CONFIG_IDF_TARGET_ESP32
-            phy_init_param_set(1);
-            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
-            uint32_t lvl = _sigo_phy_enter_critical();
-            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
-            _sigo_phy_exit_critical(lvl);
-#else
-            phy_init_param_set(1);
-            phy_bbpll_en_usb(true);
-            memset(&sigo_phy_cal_data, 0, sizeof(sigo_phy_cal_data));
-            register_chipv7_phy(&sigo_phy_init_data_default, &sigo_phy_cal_data, PHY_RF_CAL_FULL);
-#endif
-            sigo_phy_calibrated = true;
-        }
-    }
-    sigo_phy_ref_count++;
+//sigo:export cVTaskDelay vTaskDelay
+func cVTaskDelay(ticks uint32) {
+	OsiTaskDelay(ticks)
 }
 
-void sigo_shared_phy_disable(void) {
-    if (sigo_phy_ref_count > 0) {
-        sigo_phy_ref_count--;
-        if (sigo_phy_ref_count == 0) {
-#if !CONFIG_IDF_TARGET_ESP32S2
-            phy_dig_reg_backup(true, sigo_phy_dig_regs);
-            sigo_phy_has_dig_backup = true;
-#endif
-            phy_close_rf();
-#if !CONFIG_IDF_TARGET_ESP32
-            phy_xpd_tsens();
-#endif
-        }
-    }
-    _sigo_osi_phy_disable_clock();
+//sigo:export cUsleep usleep
+func cUsleep(us uint32) int32 {
+	ms := (us + 999) / 1000
+	if ms == 0 {
+		ms = 1
+	}
+	OsiTaskDelay(ms)
+	return 0
 }
 
-void _sigo_radio_phy_init_flag_reset(void) {
-    sigo_phy_ref_count = 0;
-    sigo_phy_calibrated = false;
-#if !CONFIG_IDF_TARGET_ESP32S2
-    sigo_phy_has_dig_backup = false;
-#if !CONFIG_IDF_TARGET_ESP32
-    phy_init_flag();
-#endif
-#endif
+//sigo:export cSleep sleep
+func cSleep(seconds uint32) uint32 {
+	OsiTaskDelay(seconds * 1000)
+	return 0
+}
+
+// GetTimeOfDay populates a C `struct timeval *` with the monotonic microsecond
+// uptime. Also exported as `gettimeofday` for C callers.
+func GetTimeOfDay(t unsafe.Pointer) int32 {
+	if t != nil {
+		tv := (*radioc.timeval)(t)
+		us := int64(micros())
+		tv.tv_sec = radioc.time_t(us / 1_000_000)
+		tv.tv_usec = radioc.suseconds_t(us % 1_000_000)
+	}
+	return 0
+}
+
+//sigo:export cGettimeofday gettimeofday
+func cGettimeofday(tv unsafe.Pointer, _ unsafe.Pointer) int32 {
+	return GetTimeOfDay(tv)
+}
+
+// ---------------------------------------------------------------------------
+// Shared Refcounted PHY Calibration (libphy.a)
+// ---------------------------------------------------------------------------
+
+var (
+	sigoPhyCalData    radioc.esp_phy_calibration_data_t
+	sigoPhyRefCount   int32
+	sigoPhyCalibrated bool
+)
+
+func cRadioPhyEnable() {
+	OsiPhyEnableClock()
+	if sigoPhyRefCount == 0 {
+		if sigoPhyCalibrated {
+			radioc.phy_wakeup_init()
+			phyWakeupChip()
+		} else {
+			phyCalibrateChip(&sigoPhyCalData)
+			sigoPhyCalibrated = true
+		}
+	}
+	sigoPhyRefCount++
+}
+
+func cRadioPhyDisable() {
+	if sigoPhyRefCount > 0 {
+		sigoPhyRefCount--
+		if sigoPhyRefCount == 0 {
+			phyPowerDownChip()
+		}
+	}
+	OsiPhyDisableClock()
+}
+
+func cPhyInitFlagReset() {
+	sigoPhyRefCount = 0
+	sigoPhyCalibrated = false
+	phyResetChip()
 }
 
 // ---------------------------------------------------------------------------
 // Shared Wi-Fi / BLE Coexistence Adapter (libcoexist.a)
 // ---------------------------------------------------------------------------
 
-extern int       coex_init(void);
-extern void      coex_deinit(void);
-extern esp_err_t coex_pre_init(void);
-extern esp_err_t coex_enable(void);
-extern void      coex_disable(void);
+func sigoCoexEnvIsChip() bool { return true }
 
-static bool sigo_coex_env_is_chip(void) { return true; }
-
-static int32_t __attribute__((section(".iram1"))) sigo_coex_semphr_take_from_isr(void *semphr, void *hptw) {
-    if (hptw != NULL) {
-        *(int32_t *)hptw = 0;
-    }
-    return _sigo_osi_semphr_take_from_isr(semphr);
+//sigo:section .iram1
+func sigoCoexSemphrTakeFromISR(semphr, hptw unsafe.Pointer) int32 {
+	if hptw != nil {
+		*(*int32)(hptw) = 0
+	}
+	return OsiSemphrTakeFromISR(semphr)
 }
 
-static int32_t __attribute__((section(".iram1"))) sigo_coex_semphr_give_from_isr(void *semphr, void *hptw) {
-    if (hptw != NULL) {
-        *(int32_t *)hptw = 0;
-    }
-    return _sigo_osi_semphr_give_from_isr(semphr);
+//sigo:section .iram1
+func sigoCoexSemphrGiveFromISR(semphr, hptw unsafe.Pointer) int32 {
+	if hptw != nil {
+		*(*int32)(hptw) = 0
+	}
+	return OsiSemphrGiveFromISR(semphr)
 }
 
-static int sigo_coex_debug_matrix_init(int evt, int sig, bool rev) {
-    (void)evt; (void)sig; (void)rev;
-    return ESP_ERR_NOT_SUPPORTED;
+func sigoCoexDebugMatrixInit(_, _ int32, _ bool) int32 {
+	return radioc.ESP_ERR_NOT_SUPPORTED
 }
 
-static int sigo_coex_xtal_freq_get(void) {
-    return (int)_sigo_phy_rtc_get_xtal();
+func sigoCoexXtalFreqGet() int32 {
+	return int32(sigoPhyRtcGetXtal())
 }
 
-static coex_adapter_funcs_t sigo_coex_adapter_funcs = {
-    ._version              = COEX_ADAPTER_VERSION,
-#if CONFIG_IDF_TARGET_ESP32
-    ._spin_lock_create     = _sigo_osi_spin_lock_create,
-    ._spin_lock_delete     = _sigo_osi_spin_lock_delete,
-    ._int_disable          = _sigo_osi_wifi_int_disable,
-    ._int_enable           = _sigo_osi_wifi_int_restore,
-#endif
-    ._task_yield_from_isr  = _sigo_osi_task_yield_from_isr,
-    ._semphr_create        = _sigo_osi_semphr_create,
-    ._semphr_delete        = _sigo_osi_semphr_delete,
-    ._semphr_take_from_isr = sigo_coex_semphr_take_from_isr,
-    ._semphr_give_from_isr = sigo_coex_semphr_give_from_isr,
-    ._semphr_take          = _sigo_osi_semphr_take,
-    ._semphr_give          = _sigo_osi_semphr_give,
-    ._is_in_isr            = _sigo_osi_is_in_isr,
-    ._malloc_internal      = _sigo_osi_malloc_internal,
-    ._free                 = _sigo_osi_free,
-    ._esp_timer_get_time   = _sigo_timer_get_time_us,
-    ._env_is_chip          = sigo_coex_env_is_chip,
-    ._timer_disarm         = _sigo_osi_timer_disarm,
-    ._timer_done           = _sigo_osi_timer_done,
-    ._timer_setfn          = _sigo_osi_timer_setfn,
-    ._timer_arm_us         = _sigo_osi_timer_arm_us,
-    ._debug_matrix_init    = sigo_coex_debug_matrix_init,
-    ._xtal_freq_get        = sigo_coex_xtal_freq_get,
-    ._magic                = COEX_ADAPTER_MAGIC,
-};
+var (
+	sigoCoexAdapterFuncs radioc.coex_adapter_funcs_t
+	sigoCoexPreInited    bool
+)
 
-static bool sigo_coex_pre_inited = false;
-
-int32_t sigo_shared_coex_init(void) {
-    if (!sigo_coex_pre_inited) {
-        esp_err_t err = esp_coex_adapter_register(&sigo_coex_adapter_funcs);
-        if (err != ESP_OK) return (int32_t)err;
-        err = coex_pre_init();
-        if (err != ESP_OK) return (int32_t)err;
-        sigo_coex_pre_inited = true;
-    }
-    return (int32_t)coex_init();
-}
-
-int32_t _sigo_radio_coex_enable(void) {
-    return (int32_t)coex_enable();
-}
-
-void _sigo_radio_coex_reset_on_power_down(void) {
-    if (sigo_coex_pre_inited) {
-        coex_disable();
-        coex_deinit();
-        sigo_coex_pre_inited = false;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Function Pointer Invocation Helpers
-// ---------------------------------------------------------------------------
-
-static inline void _sigo_radio_phy_enable(void) {
-    sigo_shared_phy_enable();
-}
-
-static inline void _sigo_radio_phy_disable(void) {
-    sigo_shared_phy_disable();
-}
-
-static inline int32_t _sigo_radio_coex_init(void) {
-    return sigo_shared_coex_init();
-}
-
-static inline void __attribute__((section(".iram1"))) _sigo_radio_call_isr(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-
-static inline void _sigo_radio_call_task(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-
-static inline void _sigo_radio_call_timer(void *fn, void *arg) {
-    ((void (*)(void *))fn)(arg);
-}
-*/
-import "C"
-
-import "unsafe"
-
-func cRadioSetDebug(enabled int32) {
-	C._sigo_radio_set_debug(C.int32_t(enabled))
-}
-
-func cRadioPhyEnable() {
-	C._sigo_radio_phy_enable()
-}
-
-func cRadioPhyDisable() {
-	C._sigo_radio_phy_disable()
-}
-
-func cPhyInitFlagReset() {
-	C._sigo_radio_phy_init_flag_reset()
+func initCoexAdapterFuncs() {
+	sigoCoexAdapterFuncs._version = radioc.COEX_ADAPTER_VERSION
+	initCoexAdapterChip(&sigoCoexAdapterFuncs)
+	sigoCoexAdapterFuncs._task_yield_from_isr = OsiTaskYieldFromISR
+	sigoCoexAdapterFuncs._semphr_create = OsiSemphrCreate
+	sigoCoexAdapterFuncs._semphr_delete = OsiSemphrDelete
+	sigoCoexAdapterFuncs._semphr_take_from_isr = sigoCoexSemphrTakeFromISR
+	sigoCoexAdapterFuncs._semphr_give_from_isr = sigoCoexSemphrGiveFromISR
+	sigoCoexAdapterFuncs._semphr_take = OsiSemphrTake
+	sigoCoexAdapterFuncs._semphr_give = OsiSemphrGive
+	sigoCoexAdapterFuncs._is_in_isr = OsiIsInISR
+	sigoCoexAdapterFuncs._malloc_internal = OsiMallocInternal
+	sigoCoexAdapterFuncs._free = OsiFree
+	sigoCoexAdapterFuncs._esp_timer_get_time = TimerGetTimeUs
+	sigoCoexAdapterFuncs._env_is_chip = sigoCoexEnvIsChip
+	sigoCoexAdapterFuncs._timer_disarm = OsiTimerDisarm
+	sigoCoexAdapterFuncs._timer_done = OsiTimerDone
+	sigoCoexAdapterFuncs._timer_setfn = OsiTimerSetfn
+	sigoCoexAdapterFuncs._timer_arm_us = OsiTimerArmUs
+	sigoCoexAdapterFuncs._debug_matrix_init = sigoCoexDebugMatrixInit
+	sigoCoexAdapterFuncs._xtal_freq_get = sigoCoexXtalFreqGet
+	magic := uint32(radioc.COEX_ADAPTER_MAGIC)
+	sigoCoexAdapterFuncs._magic = int32(magic)
 }
 
 func cRadioCoexInit() int32 {
-	return int32(C._sigo_radio_coex_init())
+	if !sigoCoexPreInited {
+		initCoexAdapterFuncs()
+		if err := radioc.esp_coex_adapter_register(&sigoCoexAdapterFuncs); err != radioc.ESP_OK {
+			return err
+		}
+		if err := radioc.coex_pre_init(); err != radioc.ESP_OK {
+			return err
+		}
+		sigoCoexPreInited = true
+	}
+	return radioc.coex_init()
 }
 
 func cRadioCoexEnable() int32 {
-	return int32(C._sigo_radio_coex_enable())
+	return radioc.coex_enable()
 }
 
 func cCoexResetOnPowerDown() {
-	C._sigo_radio_coex_reset_on_power_down()
+	if sigoCoexPreInited {
+		radioc.coex_disable()
+		radioc.coex_deinit()
+		sigoCoexPreInited = false
+	}
 }
+
+// ---------------------------------------------------------------------------
+// Opaque C Function Pointer Dispatch
+// ---------------------------------------------------------------------------
 
 //sigo:section .iram1
 func cRadioCallISR(fn, arg unsafe.Pointer) {
-	C._sigo_radio_call_isr(fn, arg)
+	cgo.Func[func(unsafe.Pointer)](fn)(arg)
 }
 
 func cRadioCallTask(fn, arg unsafe.Pointer) {
-	C._sigo_radio_call_task(fn, arg)
+	cgo.Func[func(unsafe.Pointer)](fn)(arg)
 }
 
 func cRadioCallTimer(fn, arg unsafe.Pointer) {
-	C._sigo_radio_call_timer(fn, arg)
-}
-
-//sigo:section .iram1
-func cRadioSbrkFreeBytes() uint32 {
-	return uint32(C._sigo_radio_sbrk_free_bytes())
+	cgo.Func[func(unsafe.Pointer)](fn)(arg)
 }

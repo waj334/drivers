@@ -835,7 +835,6 @@ func runWifiRxLoop(d *Device) {
 	}
 }
 
-//sigo:export sigoWifiRxSta _sigo_wifi_rx_sta
 func sigoWifiRxSta(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32 {
 	d := activeDevice.Load()
 	if d == nil || !d.rxRunning.Load() {
@@ -847,7 +846,6 @@ func sigoWifiRxSta(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int3
 	return d.enqueueRx(false, buffer, length, eb)
 }
 
-//sigo:export sigoWifiRxAp _sigo_wifi_rx_ap
 func sigoWifiRxAp(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32 {
 	d := activeDevice.Load()
 	if d == nil || !d.rxRunning.Load() {
@@ -859,7 +857,6 @@ func sigoWifiRxAp(buffer unsafe.Pointer, length uint16, eb unsafe.Pointer) int32
 	return d.enqueueRx(true, buffer, length, eb)
 }
 
-//sigo:export sigoWifiTxDone _sigo_wifi_tx_done
 //sigo:section .iram1
 func sigoWifiTxDone(ifidx uint8, data unsafe.Pointer, dataLen unsafe.Pointer, status bool) {
 	if d := activeDevice.Load(); d != nil {

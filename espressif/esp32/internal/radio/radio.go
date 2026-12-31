@@ -143,45 +143,37 @@ func CallISR(fn, arg unsafe.Pointer) {
 
 // PHY critical section and hardware callbacks exported to C.
 
-//sigo:export sigoPhyEnterCritical _sigo_phy_enter_critical
 //sigo:section .iram1
 func sigoPhyEnterCritical() uint32 {
 	return osLock()
 }
 
-//sigo:export sigoPhyExitCritical _sigo_phy_exit_critical
 //sigo:section .iram1
 func sigoPhyExitCritical(level uint32) {
 	osUnlock(level)
 }
 
-//sigo:export sigoInterruptsDisabled _sigo_interrupts_disabled
 //sigo:section .iram1
 func sigoInterruptsDisabled() bool {
 	return interruptState() != 0
 }
 
-//sigo:export sigoPhyDportRegRead _sigo_phy_dport_reg_read
 //sigo:section .iram1
 func sigoPhyDportRegRead(reg uint32) uint32 {
 	return volatile.LoadUint32((*uint32)(unsafe.Pointer(uintptr(reg))))
 }
 
-//sigo:export sigoPhyRtcGetXtal _sigo_phy_rtc_get_xtal
 //sigo:section .iram1
 func sigoPhyRtcGetXtal() uint32 {
 	return xtalFrequency / 1_000_000
 }
 
-//sigo:export sigoPhyChipRevMajor _sigo_phy_chip_rev_major
 func sigoPhyChipRevMajor() uint8 {
 	return ChipRevisionMajor()
 }
 
 // sigoRadioWrite prints the radio libraries' diagnostic output on the
 // program's console.
-//
-//sigo:export sigoRadioWrite _sigo_radio_write
 func sigoRadioWrite(buf *byte, n int32) {
 	if buf == nil || n <= 0 {
 		return
@@ -189,8 +181,7 @@ func sigoRadioWrite(buf *byte, n int32) {
 	print(unsafe.String(buf, int(n)))
 }
 
-//sigo:export sigoFillRandom _sigo_fill_random
-func sigoFillRandom(dst unsafe.Pointer, n uint32) {
+func FillRandom(dst unsafe.Pointer, n uint32) {
 	if dst == nil || n == 0 {
 		return
 	}
@@ -198,12 +189,10 @@ func sigoFillRandom(dst unsafe.Pointer, n uint32) {
 	fillRandom(buf)
 }
 
-//sigo:export sigoRandomU32 _sigo_random_u32
-func sigoRandomU32() uint32 {
+func RandomU32() uint32 {
 	return randomUint32()
 }
 
-//sigo:export sigoTimerGetTimeUs _sigo_timer_get_time_us
-func sigoTimerGetTimeUs() int64 {
+func TimerGetTimeUs() int64 {
 	return int64(micros())
 }

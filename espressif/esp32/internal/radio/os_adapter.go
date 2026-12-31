@@ -251,57 +251,49 @@ func inAtomicContext() bool {
 	return inInterrupt() || interruptState() != 0
 }
 
-//sigo:export sigoOsiIsFromISR _sigo_osi_is_from_isr
 //sigo:section .iram1
-func sigoOsiIsFromISR() bool {
+func OsiIsFromISR() bool {
 	return inInterrupt()
 }
 
-//sigo:export sigoOsiIsInISR _sigo_osi_is_in_isr
 //sigo:section .iram1
-func sigoOsiIsInISR() int32 {
+func OsiIsInISR() int32 {
 	if inInterrupt() {
 		return 1
 	}
 	return 0
 }
 
-//sigo:export sigoOsiSpinLockCreate _sigo_osi_spin_lock_create
-func sigoOsiSpinLockCreate() unsafe.Pointer {
+func OsiSpinLockCreate() unsafe.Pointer {
 	state := osLock()
 	id := allocSemLocked(1, 1)
 	osUnlock(state)
 	return unsafe.Pointer(id)
 }
 
-//sigo:export sigoOsiSpinLockDelete _sigo_osi_spin_lock_delete
-func sigoOsiSpinLockDelete(lock unsafe.Pointer) {
-	sigoOsiSemphrDelete(lock)
+func OsiSpinLockDelete(lock unsafe.Pointer) {
+	OsiSemphrDelete(lock)
 }
 
-//sigo:export sigoOsiWifiIntDisable _sigo_osi_wifi_int_disable
 //sigo:section .iram1
-func sigoOsiWifiIntDisable(mux unsafe.Pointer) uint32 {
+func OsiWifiIntDisable(mux unsafe.Pointer) uint32 {
 	return osLock()
 }
 
-//sigo:export sigoOsiWifiIntRestore _sigo_osi_wifi_int_restore
 //sigo:section .iram1
-func sigoOsiWifiIntRestore(mux unsafe.Pointer, tmp uint32) {
+func OsiWifiIntRestore(mux unsafe.Pointer, tmp uint32) {
 	osUnlock(tmp)
 }
 
-//sigo:export sigoOsiTaskYield _sigo_osi_task_yield
 //sigo:section .iram1
-func sigoOsiTaskYield() {
+func OsiTaskYield() {
 	if !inAtomicContext() {
 		runtime.Gosched()
 	}
 }
 
-//sigo:export sigoOsiTaskYieldFromISR _sigo_osi_task_yield_from_isr
 //sigo:section .iram1
-func sigoOsiTaskYieldFromISR() {
+func OsiTaskYieldFromISR() {
 	if !inAtomicContext() {
 		runtime.Gosched()
 	}
@@ -311,16 +303,14 @@ func sigoOsiTaskYieldFromISR() {
 // Semaphores & Per-Thread Semaphore
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiSemphrCreate _sigo_osi_semphr_create
-func sigoOsiSemphrCreate(max, init uint32) unsafe.Pointer {
+func OsiSemphrCreate(max, init uint32) unsafe.Pointer {
 	state := osLock()
 	id := allocSemLocked(max, init)
 	osUnlock(state)
 	return unsafe.Pointer(id)
 }
 
-//sigo:export sigoOsiSemphrDelete _sigo_osi_semphr_delete
-func sigoOsiSemphrDelete(semphr unsafe.Pointer) {
+func OsiSemphrDelete(semphr unsafe.Pointer) {
 	id := uintptr(semphr)
 	if id == 0 || id >= maxSemaphores {
 		return
@@ -330,8 +320,7 @@ func sigoOsiSemphrDelete(semphr unsafe.Pointer) {
 	osUnlock(state)
 }
 
-//sigo:export sigoOsiSemphrTake _sigo_osi_semphr_take
-func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
+func OsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 	id := uintptr(semphr)
 	if id == 0 || id >= maxSemaphores {
 		return 0
@@ -384,9 +373,8 @@ func sigoOsiSemphrTake(semphr unsafe.Pointer, blockTimeTick uint32) int32 {
 	return 0
 }
 
-//sigo:export sigoOsiSemphrGive _sigo_osi_semphr_give
 //sigo:section .iram1
-func sigoOsiSemphrGive(semphr unsafe.Pointer) int32 {
+func OsiSemphrGive(semphr unsafe.Pointer) int32 {
 	id := uintptr(semphr)
 	if id == 0 || id >= maxSemaphores {
 		return 0
@@ -413,9 +401,8 @@ func sigoOsiSemphrGive(semphr unsafe.Pointer) int32 {
 	return 0
 }
 
-//sigo:export sigoOsiSemphrTakeFromISR _sigo_osi_semphr_take_from_isr
 //sigo:section .iram1
-func sigoOsiSemphrTakeFromISR(semphr unsafe.Pointer) int32 {
+func OsiSemphrTakeFromISR(semphr unsafe.Pointer) int32 {
 	id := uintptr(semphr)
 	if id == 0 || id >= maxSemaphores {
 		return 0
@@ -431,14 +418,12 @@ func sigoOsiSemphrTakeFromISR(semphr unsafe.Pointer) int32 {
 	return ok
 }
 
-//sigo:export sigoOsiSemphrGiveFromISR _sigo_osi_semphr_give_from_isr
 //sigo:section .iram1
-func sigoOsiSemphrGiveFromISR(semphr unsafe.Pointer) int32 {
-	return sigoOsiSemphrGive(semphr)
+func OsiSemphrGiveFromISR(semphr unsafe.Pointer) int32 {
+	return OsiSemphrGive(semphr)
 }
 
-//sigo:export sigoOsiWifiThreadSemphrGet _sigo_osi_wifi_thread_semphr_get
-func sigoOsiWifiThreadSemphrGet() unsafe.Pointer {
+func OsiWifiThreadSemphrGet() unsafe.Pointer {
 	state := osLock()
 	tid := currentThreadSlotLocked()
 	sid := threadTable[tid].threadSem
@@ -470,18 +455,15 @@ func createMutex(recursive bool) unsafe.Pointer {
 	panic("esp32/radio: mutex table exhausted")
 }
 
-//sigo:export sigoOsiMutexCreate _sigo_osi_mutex_create
-func sigoOsiMutexCreate() unsafe.Pointer {
+func OsiMutexCreate() unsafe.Pointer {
 	return createMutex(false)
 }
 
-//sigo:export sigoOsiRecursiveMutexCreate _sigo_osi_recursive_mutex_create
-func sigoOsiRecursiveMutexCreate() unsafe.Pointer {
+func OsiRecursiveMutexCreate() unsafe.Pointer {
 	return createMutex(true)
 }
 
-//sigo:export sigoOsiMutexDelete _sigo_osi_mutex_delete
-func sigoOsiMutexDelete(mutex unsafe.Pointer) {
+func OsiMutexDelete(mutex unsafe.Pointer) {
 	id := uintptr(mutex)
 	if id == 0 || id >= maxMutexes {
 		return
@@ -491,8 +473,7 @@ func sigoOsiMutexDelete(mutex unsafe.Pointer) {
 	osUnlock(state)
 }
 
-//sigo:export sigoOsiMutexLock _sigo_osi_mutex_lock
-func sigoOsiMutexLock(mutex unsafe.Pointer) int32 {
+func OsiMutexLock(mutex unsafe.Pointer) int32 {
 	id := uintptr(mutex)
 	if id == 0 || id >= maxMutexes {
 		return 0
@@ -545,8 +526,7 @@ func sigoOsiMutexLock(mutex unsafe.Pointer) int32 {
 	return 1
 }
 
-//sigo:export sigoOsiMutexUnlock _sigo_osi_mutex_unlock
-func sigoOsiMutexUnlock(mutex unsafe.Pointer) int32 {
+func OsiMutexUnlock(mutex unsafe.Pointer) int32 {
 	id := uintptr(mutex)
 	if id == 0 || id >= maxMutexes {
 		return 0
@@ -582,14 +562,13 @@ func sigoOsiMutexUnlock(mutex unsafe.Pointer) int32 {
 // Message Queues
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiQueueCreate _sigo_osi_queue_create
-func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
+func OsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 	if queueLen == 0 {
 		queueLen = 1
 	}
 	var storage unsafe.Pointer
 	if itemSize > 0 {
-		storage = sigoOsiCallocInternal(uintptr(queueLen), uintptr(itemSize))
+		storage = OsiCallocInternal(uintptr(queueLen), uintptr(itemSize))
 		if storage == nil {
 			return nil
 		}
@@ -610,13 +589,12 @@ func sigoOsiQueueCreate(queueLen, itemSize uint32) unsafe.Pointer {
 	}
 	osUnlock(state)
 	if storage != nil {
-		sigoOsiFree(storage)
+		OsiFree(storage)
 	}
 	panic("esp32/radio: queue table exhausted")
 }
 
-//sigo:export sigoOsiQueueDelete _sigo_osi_queue_delete
-func sigoOsiQueueDelete(queue unsafe.Pointer) {
+func OsiQueueDelete(queue unsafe.Pointer) {
 	id := uintptr(queue)
 	if id == 0 || id >= maxQueues {
 		return
@@ -626,7 +604,7 @@ func sigoOsiQueueDelete(queue unsafe.Pointer) {
 	queueTable[id] = queueSlot{}
 	osUnlock(state)
 	if storage != nil {
-		sigoOsiFree(storage)
+		OsiFree(storage)
 	}
 }
 
@@ -720,30 +698,25 @@ func queueSendCommon(queue, item unsafe.Pointer, blockTimeTick uint32, front boo
 	return 0
 }
 
-//sigo:export sigoOsiQueueSend _sigo_osi_queue_send
-func sigoOsiQueueSend(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
+func OsiQueueSend(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	return queueSendCommon(queue, item, blockTimeTick, false)
 }
 
-//sigo:export sigoOsiQueueSendToBack _sigo_osi_queue_send_to_back
-func sigoOsiQueueSendToBack(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
+func OsiQueueSendToBack(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	return queueSendCommon(queue, item, blockTimeTick, false)
 }
 
-//sigo:export sigoOsiQueueSendToFront _sigo_osi_queue_send_to_front
-func sigoOsiQueueSendToFront(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
+func OsiQueueSendToFront(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	return queueSendCommon(queue, item, blockTimeTick, true)
 }
 
-//sigo:export sigoOsiQueueSendFromISR _sigo_osi_queue_send_from_isr
 //sigo:section .iram1
-func sigoOsiQueueSendFromISR(queue, item unsafe.Pointer) int32 {
+func OsiQueueSendFromISR(queue, item unsafe.Pointer) int32 {
 	return queueSendCommon(queue, item, 0, false)
 }
 
-//sigo:export sigoOsiQueueRecv _sigo_osi_queue_recv
 //sigo:section .iram1
-func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
+func OsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	id := uintptr(queue)
 	if id == 0 || id >= maxQueues {
 		return 0
@@ -830,15 +803,13 @@ func sigoOsiQueueRecv(queue, item unsafe.Pointer, blockTimeTick uint32) int32 {
 	return 0
 }
 
-//sigo:export sigoOsiQueueRecvFromISR _sigo_osi_queue_recv_from_isr
 //sigo:section .iram1
-func sigoOsiQueueRecvFromISR(queue, item unsafe.Pointer) int32 {
-	return sigoOsiQueueRecv(queue, item, 0)
+func OsiQueueRecvFromISR(queue, item unsafe.Pointer) int32 {
+	return OsiQueueRecv(queue, item, 0)
 }
 
-//sigo:export sigoOsiQueueMsgWaiting _sigo_osi_queue_msg_waiting
 //sigo:section .iram1
-func sigoOsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
+func OsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
 	id := uintptr(queue)
 	if id == 0 || id >= maxQueues {
 		return 0
@@ -849,15 +820,14 @@ func sigoOsiQueueMsgWaiting(queue unsafe.Pointer) uint32 {
 	return n
 }
 
-//sigo:export sigoOsiWifiCreateQueue _sigo_osi_wifi_create_queue
-func sigoOsiWifiCreateQueue(queueLen, itemSize int32) unsafe.Pointer {
-	q := sigoOsiQueueCreate(uint32(queueLen), uint32(itemSize))
+func OsiWifiCreateQueue(queueLen, itemSize int32) unsafe.Pointer {
+	q := OsiQueueCreate(uint32(queueLen), uint32(itemSize))
 	if q == nil {
 		return nil
 	}
-	box := sigoOsiCallocInternal(2, unsafe.Sizeof(uintptr(0)))
+	box := OsiCallocInternal(2, unsafe.Sizeof(uintptr(0)))
 	if box == nil {
-		sigoOsiQueueDelete(q)
+		OsiQueueDelete(q)
 		return nil
 	}
 	*(*unsafe.Pointer)(box) = q
@@ -865,22 +835,20 @@ func sigoOsiWifiCreateQueue(queueLen, itemSize int32) unsafe.Pointer {
 	return box
 }
 
-//sigo:export sigoOsiWifiDeleteQueue _sigo_osi_wifi_delete_queue
-func sigoOsiWifiDeleteQueue(staticQueue unsafe.Pointer) {
+func OsiWifiDeleteQueue(staticQueue unsafe.Pointer) {
 	if staticQueue == nil {
 		return
 	}
 	q := *(*unsafe.Pointer)(staticQueue)
-	sigoOsiQueueDelete(q)
-	sigoOsiFree(staticQueue)
+	OsiQueueDelete(q)
+	OsiFree(staticQueue)
 }
 
 // ---------------------------------------------------------------------------
 // Event Groups
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiEventGroupCreate _sigo_osi_event_group_create
-func sigoOsiEventGroupCreate() unsafe.Pointer {
+func OsiEventGroupCreate() unsafe.Pointer {
 	state := osLock()
 	for id := uintptr(1); id < maxEventGroups; id++ {
 		if !eventGroupTable[id].inUse {
@@ -893,8 +861,7 @@ func sigoOsiEventGroupCreate() unsafe.Pointer {
 	panic("esp32/radio: event group table exhausted")
 }
 
-//sigo:export sigoOsiEventGroupDelete _sigo_osi_event_group_delete
-func sigoOsiEventGroupDelete(eg unsafe.Pointer) {
+func OsiEventGroupDelete(eg unsafe.Pointer) {
 	id := uintptr(eg)
 	if id == 0 || id >= maxEventGroups {
 		return
@@ -911,8 +878,7 @@ func egMatches(bits, mask uint32, waitAll bool) bool {
 	return (bits & mask) != 0
 }
 
-//sigo:export sigoOsiEventGroupSetBits _sigo_osi_event_group_set_bits
-func sigoOsiEventGroupSetBits(eg unsafe.Pointer, bits uint32) uint32 {
+func OsiEventGroupSetBits(eg unsafe.Pointer, bits uint32) uint32 {
 	id := uintptr(eg)
 	if id == 0 || id >= maxEventGroups {
 		return 0
@@ -952,8 +918,7 @@ func sigoOsiEventGroupSetBits(eg unsafe.Pointer, bits uint32) uint32 {
 	return res
 }
 
-//sigo:export sigoOsiEventGroupClearBits _sigo_osi_event_group_clear_bits
-func sigoOsiEventGroupClearBits(eg unsafe.Pointer, bits uint32) uint32 {
+func OsiEventGroupClearBits(eg unsafe.Pointer, bits uint32) uint32 {
 	id := uintptr(eg)
 	if id == 0 || id >= maxEventGroups {
 		return 0
@@ -965,8 +930,7 @@ func sigoOsiEventGroupClearBits(eg unsafe.Pointer, bits uint32) uint32 {
 	return prev
 }
 
-//sigo:export sigoOsiEventGroupWaitBits _sigo_osi_event_group_wait_bits
-func sigoOsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnExit, waitForAllBits int32, blockTimeTick uint32) uint32 {
+func OsiEventGroupWaitBits(eg unsafe.Pointer, bitsToWaitFor uint32, clearOnExit, waitForAllBits int32, blockTimeTick uint32) uint32 {
 	id := uintptr(eg)
 	if id == 0 || id >= maxEventGroups {
 		return 0
@@ -1058,9 +1022,8 @@ func callocMainHeap(nmemb, size uintptr) unsafe.Pointer {
 	return runtimeCCalloc(nmemb, size)
 }
 
-//sigo:export sigoOsiMalloc _sigo_osi_malloc
 //sigo:section .iram1
-func sigoOsiMalloc(size uintptr) unsafe.Pointer {
+func OsiMalloc(size uintptr) unsafe.Pointer {
 	p := mallocMainHeap(size)
 	if p == nil && internalFallbackToMainHeap {
 		p = tryMallocInternalArena(size)
@@ -1068,9 +1031,8 @@ func sigoOsiMalloc(size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiCalloc _sigo_osi_calloc
 //sigo:section .iram1
-func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
+func OsiCalloc(nmemb, size uintptr) unsafe.Pointer {
 	p := callocMainHeap(nmemb, size)
 	if p == nil && internalFallbackToMainHeap {
 		p = tryCallocInternalArena(nmemb, size)
@@ -1078,23 +1040,21 @@ func sigoOsiCalloc(nmemb, size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiZalloc _sigo_osi_zalloc
 //sigo:section .iram1
-func sigoOsiZalloc(size uintptr) unsafe.Pointer {
-	return sigoOsiCalloc(1, size)
+func OsiZalloc(size uintptr) unsafe.Pointer {
+	return OsiCalloc(1, size)
 }
 
-//sigo:export sigoOsiRealloc _sigo_osi_realloc
-func sigoOsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
+func OsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	if ptr == nil {
-		return sigoOsiMalloc(size)
+		return OsiMalloc(size)
 	}
 	if size == 0 {
-		sigoOsiFree(ptr)
+		OsiFree(ptr)
 		return nil
 	}
 	if isInternalPtr(ptr) {
-		return sigoOsiReallocInternal(ptr, size)
+		return OsiReallocInternal(ptr, size)
 	}
 	p := cRealloc(ptr, size)
 	if p == nil && !inAtomicContext() {
@@ -1104,9 +1064,8 @@ func sigoOsiRealloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiFree _sigo_osi_free
 //sigo:section .iram1
-func sigoOsiFree(ptr unsafe.Pointer) {
+func OsiFree(ptr unsafe.Pointer) {
 	if ptr == nil {
 		return
 	}
@@ -1142,8 +1101,7 @@ func runRadioTask(slotIdx uintptr) {
 	osUnlock(state)
 }
 
-//sigo:export sigoOsiTaskCreatePinned _sigo_osi_task_create_pinned
-func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, param unsafe.Pointer, prio uint32, taskHandle unsafe.Pointer, coreID uint32) int32 {
+func OsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, param unsafe.Pointer, prio uint32, taskHandle unsafe.Pointer, coreID uint32) int32 {
 	state := osLock()
 	var slot uintptr
 	for id := uintptr(1); id < maxTasks; id++ {
@@ -1180,13 +1138,11 @@ func sigoOsiTaskCreatePinned(taskFunc, name unsafe.Pointer, stackDepth uint32, p
 	return 1
 }
 
-//sigo:export sigoOsiTaskCreate _sigo_osi_task_create
-func sigoOsiTaskCreate(taskFunc, name unsafe.Pointer, stackDepth uint32, param unsafe.Pointer, prio uint32, taskHandle unsafe.Pointer) int32 {
-	return sigoOsiTaskCreatePinned(taskFunc, name, stackDepth, param, prio, taskHandle, 0)
+func OsiTaskCreate(taskFunc, name unsafe.Pointer, stackDepth uint32, param unsafe.Pointer, prio uint32, taskHandle unsafe.Pointer) int32 {
+	return OsiTaskCreatePinned(taskFunc, name, stackDepth, param, prio, taskHandle, 0)
 }
 
-//sigo:export sigoOsiTaskDelete _sigo_osi_task_delete
-func sigoOsiTaskDelete(taskHandle unsafe.Pointer) {
+func OsiTaskDelete(taskHandle unsafe.Pointer) {
 	me := uintptr(runtimeGetgPtr())
 	h := uintptr(taskHandle)
 
@@ -1213,8 +1169,7 @@ func sigoOsiTaskDelete(taskHandle unsafe.Pointer) {
 	}
 }
 
-//sigo:export sigoOsiTaskDelay _sigo_osi_task_delay
-func sigoOsiTaskDelay(ticks uint32) {
+func OsiTaskDelay(ticks uint32) {
 	if ticks == 0 {
 		runtime.Gosched()
 		return
@@ -1222,13 +1177,11 @@ func sigoOsiTaskDelay(ticks uint32) {
 	time.Sleep(time.Duration(ticks) * time.Millisecond)
 }
 
-//sigo:export sigoOsiTaskMsToTick _sigo_osi_task_ms_to_tick
-func sigoOsiTaskMsToTick(ms uint32) int32 {
+func OsiTaskMsToTick(ms uint32) int32 {
 	return int32(ms)
 }
 
-//sigo:export sigoOsiTaskGetCurrent _sigo_osi_task_get_current
-func sigoOsiTaskGetCurrent() unsafe.Pointer {
+func OsiTaskGetCurrent() unsafe.Pointer {
 	me := uintptr(runtimeGetgPtr())
 	state := osLock()
 	for id := uintptr(1); id < maxTasks; id++ {
@@ -1241,8 +1194,7 @@ func sigoOsiTaskGetCurrent() unsafe.Pointer {
 	return unsafe.Pointer(me)
 }
 
-//sigo:export sigoOsiTaskGetMaxPrio _sigo_osi_task_get_max_prio
-func sigoOsiTaskGetMaxPrio() int32 {
+func OsiTaskGetMaxPrio() int32 {
 	return 25
 }
 
@@ -1339,8 +1291,7 @@ func findTimerSlotLocked(ptimer unsafe.Pointer) uintptr {
 	return 0
 }
 
-//sigo:export sigoOsiTimerSetfn _sigo_osi_timer_setfn
-func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
+func OsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 	if ptimer == nil {
 		return
 	}
@@ -1375,8 +1326,7 @@ func sigoOsiTimerSetfn(ptimer, pfunction, parg unsafe.Pointer) {
 	osUnlock(state)
 }
 
-//sigo:export sigoOsiTimerArmUs _sigo_osi_timer_arm_us
-func sigoOsiTimerArmUs(ptimer unsafe.Pointer, us uint32, repeat bool) {
+func OsiTimerArmUs(ptimer unsafe.Pointer, us uint32, repeat bool) {
 	if ptimer == nil {
 		return
 	}
@@ -1397,17 +1347,15 @@ func sigoOsiTimerArmUs(ptimer unsafe.Pointer, us uint32, repeat bool) {
 	timerWakeEv.Signal()
 }
 
-//sigo:export sigoOsiTimerArm _sigo_osi_timer_arm
-func sigoOsiTimerArm(ptimer unsafe.Pointer, ms uint32, repeat bool) {
+func OsiTimerArm(ptimer unsafe.Pointer, ms uint32, repeat bool) {
 	us := uint64(ms) * 1000
 	if us > 0xFFFF_FFFF {
 		us = 0xFFFF_FFFF
 	}
-	sigoOsiTimerArmUs(ptimer, uint32(us), repeat)
+	OsiTimerArmUs(ptimer, uint32(us), repeat)
 }
 
-//sigo:export sigoOsiTimerDisarm _sigo_osi_timer_disarm
-func sigoOsiTimerDisarm(ptimer unsafe.Pointer) {
+func OsiTimerDisarm(ptimer unsafe.Pointer) {
 	if ptimer == nil {
 		return
 	}
@@ -1419,8 +1367,7 @@ func sigoOsiTimerDisarm(ptimer unsafe.Pointer) {
 	osUnlock(state)
 }
 
-//sigo:export sigoOsiTimerDone _sigo_osi_timer_done
-func sigoOsiTimerDone(ptimer unsafe.Pointer) {
+func OsiTimerDone(ptimer unsafe.Pointer) {
 	if ptimer == nil {
 		return
 	}
@@ -1438,8 +1385,7 @@ func sigoOsiTimerDone(ptimer unsafe.Pointer) {
 // Radio / MAC / Clock / Time / Event Callbacks
 // ---------------------------------------------------------------------------
 
-//sigo:export sigoOsiReadMac _sigo_osi_read_mac
-func sigoOsiReadMac(macOut unsafe.Pointer, ifType uint32) int32 {
+func OsiReadMac(macOut unsafe.Pointer, ifType uint32) int32 {
 	if macOut == nil {
 		return -1
 	}
@@ -1452,43 +1398,35 @@ func sigoOsiReadMac(macOut unsafe.Pointer, ifType uint32) int32 {
 	return 0
 }
 
-//sigo:export sigoOsiWifiResetMac _sigo_osi_wifi_reset_mac
-func sigoOsiWifiResetMac() {
+func OsiWifiResetMac() {
 	ResetWifiMAC()
 }
 
-//sigo:export sigoOsiWifiClockEnable _sigo_osi_wifi_clock_enable
-func sigoOsiWifiClockEnable() {
+func OsiWifiClockEnable() {
 	EnableWifiClock()
 }
 
-//sigo:export sigoOsiWifiClockDisable _sigo_osi_wifi_clock_disable
-func sigoOsiWifiClockDisable() {
+func OsiWifiClockDisable() {
 	DisableWifiClock()
 }
 
-//sigo:export sigoOsiSlowclkCalGet _sigo_osi_slowclk_cal_get
-func sigoOsiSlowclkCalGet() uint32 {
+func OsiSlowclkCalGet() uint32 {
 	return SlowclkCalGet()
 }
 
-//sigo:export sigoOsiLogTimestamp _sigo_osi_log_timestamp
-func sigoOsiLogTimestamp() uint32 {
+func OsiLogTimestamp() uint32 {
 	return uint32(micros() / 1000)
 }
 
-//sigo:export sigoOsiPhyEnableClock _sigo_osi_phy_enable_clock
-func sigoOsiPhyEnableClock() {
+func OsiPhyEnableClock() {
 	EnablePhyClock()
 }
 
-//sigo:export sigoOsiPhyDisableClock _sigo_osi_phy_disable_clock
-func sigoOsiPhyDisableClock() {
+func OsiPhyDisableClock() {
 	DisablePhyClock()
 }
 
-//sigo:export sigoOsiEventPost _sigo_osi_event_post
-func sigoOsiEventPost(eventBase unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr, ticksToWait uint32) int32 {
+func OsiEventPost(eventBase unsafe.Pointer, eventID int32, eventData unsafe.Pointer, eventDataSize uintptr, ticksToWait uint32) int32 {
 	h := eventHandler.Load()
 	if h == nil {
 		return -1

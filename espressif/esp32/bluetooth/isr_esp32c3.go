@@ -56,7 +56,6 @@ func RwbleHandler() {
 	}
 }
 
-//sigo:export sigoBtSetISR _sigo_bt_set_isr
 func sigoBtSetISR(intrNo int32, fn, arg unsafe.Pointer) {
 	switch intrNo {
 	case 5:

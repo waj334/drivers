@@ -80,7 +80,6 @@ func BtBbHandler() {
 	}
 }
 
-//sigo:export sigoBtSetISR _sigo_bt_set_isr
 func sigoBtSetISR(intrNo int32, fn, arg unsafe.Pointer) {
 	switch intrNo {
 	case 5:
@@ -120,7 +119,6 @@ func sigoBtSetISR(intrNo int32, fn, arg unsafe.Pointer) {
 	}
 }
 
-//sigo:export sigoBtCauseSwIntr _sigo_bt_cause_sw_intr
 //sigo:section .iram1
 func sigoBtCauseSwIntr(coreID, intrNo int32) int32 {
 	if intrNo == 7 {

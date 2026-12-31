@@ -73,12 +73,11 @@ func isInternalPtr(ptr unsafe.Pointer) bool {
 // radio allocations (from the dedicated internal arena when the Go heap is in
 // PSRAM, or from the main sbrk heap when the heap is already in internal RAM).
 func FreeInternalRAM() int {
-	return int(sigoOsiFreeInternalHeapSize())
+	return int(OsiFreeInternalHeapSize())
 }
 
-//sigo:export sigoOsiFreeInternalHeapSize _sigo_osi_free_internal_heap_size
 //sigo:section .iram1
-func sigoOsiFreeInternalHeapSize() uint32 {
+func OsiFreeInternalHeapSize() uint32 {
 	state := osLock()
 	initInternalArenaLocked()
 	if internalHasArena {
@@ -157,9 +156,8 @@ func tryCallocInternalArena(nmemb, size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiMallocInternal _sigo_osi_malloc_internal
 //sigo:section .iram1
-func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
+func OsiMallocInternal(size uintptr) unsafe.Pointer {
 	p := tryMallocInternalArena(size)
 	if p == nil && (!internalHasArena || internalFallbackToMainHeap) {
 		return mallocMainHeap(size)
@@ -167,9 +165,8 @@ func sigoOsiMallocInternal(size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiCallocInternal _sigo_osi_calloc_internal
 //sigo:section .iram1
-func sigoOsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
+func OsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
 	if nmemb != 0 && size > ^uintptr(0)/nmemb {
 		return nil
 	}
@@ -180,23 +177,21 @@ func sigoOsiCallocInternal(nmemb, size uintptr) unsafe.Pointer {
 	return p
 }
 
-//sigo:export sigoOsiZallocInternal _sigo_osi_zalloc_internal
 //sigo:section .iram1
-func sigoOsiZallocInternal(size uintptr) unsafe.Pointer {
-	return sigoOsiCallocInternal(1, size)
+func OsiZallocInternal(size uintptr) unsafe.Pointer {
+	return OsiCallocInternal(1, size)
 }
 
-//sigo:export sigoOsiReallocInternal _sigo_osi_realloc_internal
-func sigoOsiReallocInternal(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
+func OsiReallocInternal(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	if ptr == nil {
-		return sigoOsiMallocInternal(size)
+		return OsiMallocInternal(size)
 	}
 	if size == 0 {
-		sigoOsiFree(ptr)
+		OsiFree(ptr)
 		return nil
 	}
 	if !isInternalPtr(ptr) {
-		return sigoOsiRealloc(ptr, size)
+		return OsiRealloc(ptr, size)
 	}
 
 	p := uintptr(ptr)
@@ -216,7 +211,7 @@ func sigoOsiReallocInternal(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	if size <= oldCap {
 		return ptr
 	}
-	dst := sigoOsiMallocInternal(size)
+	dst := OsiMallocInternal(size)
 	if dst == nil {
 		return nil
 	}
@@ -225,7 +220,6 @@ func sigoOsiReallocInternal(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 	return dst
 }
 
-//sigo:export sigoInternalFree _sigo_internal_free
 //sigo:section .iram1
 func sigoInternalFree(ptr unsafe.Pointer) {
 	if ptr == nil {

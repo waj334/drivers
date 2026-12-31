@@ -2,8 +2,5 @@
 
 package wifi
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32s2
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32s2 -lnet80211 -lpp -lcore -lwpa_supplicant -lregulatory -lespnow -lmesh -lsmartconfig -lwapi
-*/
-import "C"
+//sigo:cflag -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32s2
+//sigo:clib -L${SRCDIR}/lib/esp32s2 net80211 pp core wpa_supplicant regulatory espnow mesh smartconfig wapi

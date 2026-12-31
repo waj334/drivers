@@ -46,13 +46,10 @@ func WifiPwrHandler() {
 	}
 }
 
-//sigo:export sigoWifiSetIntr _sigo_wifi_set_intr
 func sigoWifiSetIntr(cpuNo int32, intrSource, intrNum uint32, intrPrio int32) {}
 
-//sigo:export sigoWifiClearIntr _sigo_wifi_clear_intr
 func sigoWifiClearIntr(intrSource, intrNum uint32) {}
 
-//sigo:export sigoWifiSetISR _sigo_wifi_set_isr
 func sigoWifiSetISR(n int32, fn, arg unsafe.Pointer) {
 	state := radio.Lock()
 	wifiISRFunc = fn
@@ -61,7 +58,6 @@ func sigoWifiSetISR(n int32, fn, arg unsafe.Pointer) {
 	enableWifiISR()
 }
 
-//sigo:export sigoWifiIntsOn _sigo_wifi_ints_on
 //sigo:section .iram1
 func sigoWifiIntsOn(mask uint32) {
 	if mask != 0 {
@@ -69,7 +65,6 @@ func sigoWifiIntsOn(mask uint32) {
 	}
 }
 
-//sigo:export sigoWifiIntsOff _sigo_wifi_ints_off
 //sigo:section .iram1
 func sigoWifiIntsOff(mask uint32) {
 	if mask != 0 {

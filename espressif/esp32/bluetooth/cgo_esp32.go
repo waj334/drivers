@@ -2,8 +2,5 @@
 
 package bluetooth
 
-/*
-#cgo CFLAGS: -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32
-#cgo LDFLAGS: -L${SRCDIR}/lib/esp32 -lbtdm_app
-*/
-import "C"
+//sigo:cflag -I${SRCDIR}/../internal/radio/include -I${SRCDIR}/../internal/radio/include/esp32
+//sigo:clib -L${SRCDIR}/lib/esp32 btdm_app

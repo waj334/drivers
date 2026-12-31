@@ -30,7 +30,6 @@ var (
 	activeBTDevice atomic.Pointer[Device]
 )
 
-//sigo:export sigoBtVhciSendAvail _sigo_bt_vhci_send_avail
 func sigoBtVhciSendAvail() {
 	if d := activeBTDevice.Load(); d != nil {
 		d.txInFlight.Store(false)
@@ -38,7 +37,6 @@ func sigoBtVhciSendAvail() {
 	}
 }
 
-//sigo:export sigoBtVhciRecv _sigo_bt_vhci_recv
 func sigoBtVhciRecv(data unsafe.Pointer, length uint16) int32 {
 	d := activeBTDevice.Load()
 	if d == nil || data == nil || length < 2 {
@@ -49,7 +47,6 @@ func sigoBtVhciRecv(data unsafe.Pointer, length uint16) int32 {
 	return 0
 }
 
-//sigo:export sigoBtAssertFail _sigo_bt_assert_fail
 func sigoBtAssertFail() {
 	panic("esp32/bluetooth: BTDM controller assertion failed")
 }
