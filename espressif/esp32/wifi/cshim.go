@@ -3,7 +3,7 @@
 package wifi
 
 import (
-	wific "c/./wifi_headers.h"
+	wific "C/./wifi_headers.h"
 	"runtime/cgo"
 	"unsafe"
 
@@ -140,15 +140,15 @@ func sigoGetTime(t unsafe.Pointer) int32 {
 }
 
 // NVS stubs (nvs_enable = 0 in wifi_init_config_t).
-func sigoNvsSetI8(_ uint32, _ *byte, _ int8) int32                  { return -1 }
-func sigoNvsGetI8(_ uint32, _ *byte, _ *int8) int32                 { return -1 }
-func sigoNvsSetU8(_ uint32, _ *byte, _ uint8) int32                 { return -1 }
-func sigoNvsGetU8(_ uint32, _ *byte, _ *uint8) int32                { return -1 }
-func sigoNvsSetU16(_ uint32, _ *byte, _ uint16) int32               { return -1 }
-func sigoNvsGetU16(_ uint32, _ *byte, _ *uint16) int32              { return -1 }
-func sigoNvsOpen(_ *byte, _ uint32, _ *uint32) int32                { return -1 }
-func sigoNvsClose(_ uint32)                                         {}
-func sigoNvsCommit(_ uint32) int32                                  { return 0 }
+func sigoNvsSetI8(_ uint32, _ *byte, _ int8) int32     { return -1 }
+func sigoNvsGetI8(_ uint32, _ *byte, _ *int8) int32    { return -1 }
+func sigoNvsSetU8(_ uint32, _ *byte, _ uint8) int32    { return -1 }
+func sigoNvsGetU8(_ uint32, _ *byte, _ *uint8) int32   { return -1 }
+func sigoNvsSetU16(_ uint32, _ *byte, _ uint16) int32  { return -1 }
+func sigoNvsGetU16(_ uint32, _ *byte, _ *uint16) int32 { return -1 }
+func sigoNvsOpen(_ *byte, _ uint32, _ *uint32) int32   { return -1 }
+func sigoNvsClose(_ uint32)                            {}
+func sigoNvsCommit(_ uint32) int32                     { return 0 }
 func sigoNvsSetBlob(_ uint32, _ *byte, _ unsafe.Pointer, _ uintptr) int32 {
 	return -1
 }
@@ -158,10 +158,10 @@ func sigoNvsGetBlob(_ uint32, _ *byte, _ unsafe.Pointer, _ *uintptr) int32 {
 func sigoNvsEraseKey(_ uint32, _ *byte) int32 { return -1 }
 
 // Coexistence wrappers (libcoexist.a via internal/radio).
-func sigoCoexInitWrap() int32           { return radio.CoexInit() }
+func sigoCoexInitWrap() int32               { return radio.CoexInit() }
 func sigoCoexConditionSet(_ uint32, _ bool) {}
-func sigoCoexEnableWrap() int32         { return radio.CoexEnable() }
-func sigoCoexStatusGetWrap() uint32     { return wific.coex_status_get(1) }
+func sigoCoexEnableWrap() int32             { return radio.CoexEnable() }
+func sigoCoexStatusGetWrap() uint32         { return wific.coex_status_get(1) }
 func sigoCoexSchmRegisterCbWrap(typ int32, cb unsafe.Pointer) int32 {
 	return wific.coex_schm_register_callback(wific.coex_schm_callback_type_t(typ), cb)
 }

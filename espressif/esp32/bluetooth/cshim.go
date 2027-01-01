@@ -3,7 +3,7 @@
 package bluetooth
 
 import (
-	btc "c/./bt_headers.h"
+	btc "C/./bt_headers.h"
 	"unsafe"
 
 	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"

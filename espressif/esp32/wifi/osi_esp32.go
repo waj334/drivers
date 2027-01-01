@@ -3,7 +3,7 @@
 package wifi
 
 import (
-	wific "c/./wifi_headers.h"
+	wific "C/./wifi_headers.h"
 
 	"pkg.si-go.dev/drivers/espressif/esp32/internal/radio"
 )

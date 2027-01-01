@@ -3,8 +3,8 @@
 package radio
 
 import (
-	radioc "c/./radio_headers.h"
-	"c/stdio"
+	radioc "C/./radio_headers.h"
+	"C/stdio.h"
 	"runtime/cgo"
 	"sync/atomic"
 	"unsafe"

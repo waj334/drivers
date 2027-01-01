@@ -2,7 +2,7 @@
 
 package radio
 
-import radioc "c/./radio_headers.h"
+import radioc "C/./radio_headers.h"
 
 var (
 	sigoPhyDigRegs      [21]uint32

@@ -2,7 +2,7 @@
 
 package radio
 
-import radioc "c/./radio_headers.h"
+import radioc "C/./radio_headers.h"
 
 var sigoPhyInitDataDefault = radioc.esp_phy_init_data_t{
 	params: [128]uint8{
